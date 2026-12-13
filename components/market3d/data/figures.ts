@@ -31,22 +31,23 @@ export const FIGURES: HistoricalFigure[] = [
     avatar: "Male_Adult_05",
     name: { fa: "حکیم عمر خیام نیشابوری", en: "Omar Khayyam" },
     epithet: { fa: "شاعر، ریاضی‌دان و منجّم · نیشابور، ۱۰۴۸–۱۱۳۱ میلادی", en: "Poet, mathematician & astronomer · Nishapur, 1048–1131" },
-    // indigo pearl-roundel silk qaba, gold tiraz bands, a tall cream felt kolah with a fur brim
+    // Indigo silk qaba, muted gold tiraz and a cream wrapped turban.
     costume: {
       cloak: "#1d2340",
-      fabric: { kind: "roundel", ground: "#1b2140", colors: ["#a8843a", "#2b3463", "#c9a24a", "#e8dcc4"] },
+      fabric: { kind: "roundel", ground: "#232b43", colors: ["#766649", "#394058", "#97835d", "#b8ab8e"] },
       trim: "#b8913f",
       tiraz: "#c9a24a",
       sash: "#7a2a22",
-      turban: "#6a1d22",
+      turban: "#e1cfaa",
       fur: "#2a1d16",
-      hat: "kolah",
+      hat: "turban",
       length: "ankle",
       open: 0,
       sleeve: "tailored",
       fitted: true,
     },
     spot: "pool",
+    seated: true,
     verses: [
       {
         kind: "poem",

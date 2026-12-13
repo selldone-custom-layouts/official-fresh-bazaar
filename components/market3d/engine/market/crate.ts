@@ -5,12 +5,12 @@ import {
   BoxGeometry,
   BufferGeometry,
   CanvasTexture,
+  Color,
   Group,
   InstancedMesh,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
-  MeshPhysicalMaterial,
   MeshStandardMaterial,
   Object3D,
   PlaneGeometry,
@@ -21,13 +21,16 @@ import {
   DoubleSide,
   Box3,
 } from "three";
-import { merge, transformed } from "../util/geo";
-import { burlapSet, drawChalkboard, makeCanvas, toTexture, woodSet } from "../util/textures";
+import { merge, paint, solidColor, transformed } from "../util/geo";
+import { burlapSet, makeCanvas, toTexture, woodSet } from "../util/textures";
 import { NOISE, Rng } from "../util/noise";
 import type { ProduceModel } from "../produce/parts";
+import { paintTicket } from "./stallSigns";
 
 export const CRATE = { W: 0.6, D: 0.42, H: 0.16, wall: 0.018 };
 
+// On the tilted shelf the ticket faces slightly up towards eye height.
+const ticket = { width: 0.339, height: 0.179, x: 0.025, y: 0.123, z: CRATE.D / 2 + 0.067, angle: -0.5 };
 let crateGeo: BufferGeometry | null = null;
 let crateMat: MeshStandardMaterial | null = null;
 let linerGeo: BufferGeometry | null = null;
@@ -56,6 +59,11 @@ function crateGeometry(): BufferGeometry {
   }
   // corner posts
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) parts.push(box(0.032, H, 0.032, sx * (W / 2 - 0.016), H / 2, sz * (D / 2 - 0.016)));
+  parts.push(transformed(
+    box(ticket.width + 0.012, ticket.height + 0.012, 0.012, 0, 0, 0),
+    [ticket.x, ticket.y - 0.004, ticket.z - 0.008], [ticket.angle, 0, 0],
+  ));
+  parts.push(box(0.17, 0.039, 0.066, ticket.x, ticket.y, D / 2 + 0.025));
   crateGeo = merge(parts);
   return crateGeo;
 }
@@ -68,10 +76,10 @@ function crateMaterial(): MeshStandardMaterial {
   return crateMat;
 }
 
-function linerParts(): { g: BufferGeometry; m: MeshStandardMaterial } {
+function linerParts(matrices: Matrix4[], size: Vector3): { g: BufferGeometry; m: MeshStandardMaterial } {
   if (!linerGeo) {
     const { W, D, wall } = CRATE;
-    const g = new PlaneGeometry(W - wall * 2, D - wall * 2, 12, 8);
+    const g = new PlaneGeometry(W - wall * 2, D - wall * 2, 18, 12);
     g.rotateX(-Math.PI / 2);
     const pos = g.getAttribute("position");
     for (let i = 0; i < pos.count; i++) {
@@ -85,9 +93,22 @@ function linerParts(): { g: BufferGeometry; m: MeshStandardMaterial } {
     for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 2, uv.getY(i) * 1.4);
     linerGeo = g;
     const b = burlapSet();
-    linerMat = new MeshStandardMaterial({ map: b.map, normalMap: b.normalMap, roughness: 0.95, side: DoubleSide });
+    linerMat = new MeshStandardMaterial({ map: b.map, normalMap: b.normalMap, roughness: 0.95, side: DoubleSide, vertexColors: true });
   }
-  return { g: linerGeo!, m: linerMat! };
+  // Bake contact shading into the fabric itself. Only the lowest layer casts
+  // a local shadow, avoiding extra transparent planes or runtime draws.
+  const rx = size.x * 0.74, rz = size.z * 0.74;
+  const bottom = matrices.filter((m) => m.elements[13] < 0.02 + 0.45 * size.y);
+  const shaded = paint(linerGeo.clone(), (p, _n, _uv, color) => {
+    let light = 1;
+    for (const { elements: e } of bottom) {
+      const dx = (p.x - e[12]) / rx, dz = (p.z - e[14]) / rz;
+      const d = dx * dx + dz * dz;
+      if (d < 1) light *= 1 - 0.72 * (1 - d) ** 2;
+    }
+    color.setScalar(Math.max(0.23, light));
+  });
+  return { g: shaded, m: linerMat! };
 }
 
 function punnetParts(w: number, d: number, h: number): { g: BufferGeometry; m: MeshStandardMaterial } {
@@ -95,21 +116,21 @@ function punnetParts(w: number, d: number, h: number): { g: BufferGeometry; m: M
     const t = 0.004;
     const parts: BufferGeometry[] = [];
     const b = (ww: number, hh: number, dd: number, x: number, y: number, z: number) => transformed(new BoxGeometry(ww, hh, dd), [x, y, z]);
-    parts.push(b(w, t, d, 0, t / 2, 0));
+    // A shadowed raised base keeps paired cherries above the rim.
+    parts.push(solidColor(b(w - 2 * t, 0.125, d - 2 * t, 0, -0.0215, 0), "#876449"));
     parts.push(b(w, h, t, 0, h / 2, d / 2 - t / 2));
     parts.push(b(w, h, t, 0, h / 2, -d / 2 + t / 2));
     parts.push(b(t, h, d, w / 2 - t / 2, h / 2, 0));
     parts.push(b(t, h, d, -w / 2 + t / 2, h / 2, 0));
     punnetGeo = merge(parts);
     const ws = woodSet([214, 186, 140], "veneer", 6);
-    punnetMat = new MeshStandardMaterial({ map: ws.map, normalMap: ws.normalMap, roughness: 0.8 });
+    punnetMat = new MeshStandardMaterial({ map: ws.map, normalMap: ws.normalMap, roughness: 0.8, vertexColors: true });
   }
   return { g: punnetGeo!, m: punnetMat! };
 }
 
 // ───────────────────────────── Pile layout ─────────────────────────────
 
-const _m = new Matrix4();
 const _q = new Quaternion();
 const _e = new Euler();
 const _s = new Vector3();
@@ -125,9 +146,8 @@ function hexLayer(w: number, d: number, r: number, y: number, rng: Rng, shrink =
   const rows = Math.max(1, Math.floor((D - r * 2) / rowH) + 1);
   const z0 = -((rows - 1) * rowH) / 2;
   for (let j = 0; j < rows; j++) {
-    const off = j % 2 ? s / 2 : 0;
-    const n = Math.max(1, Math.floor((W - r * 2 - off) / s) + 1);
-    const x0 = -((n - 1) * s) / 2 + off / 2;
+    const n = Math.max(1, Math.floor((W - r * 2) / s) + 1 - (j % 2));
+    const x0 = -((n - 1) * s) / 2;
     for (let i = 0; i < n; i++) {
       out.push(new Vector3(x0 + i * s + rng.range(-0.08, 0.08) * r, y, z0 + j * rowH + rng.range(-0.08, 0.08) * r));
     }
@@ -139,29 +159,56 @@ function hexLayer(w: number, d: number, r: number, y: number, rng: Rng, shrink =
 export function pileMatrices(model: ProduceModel, w: number, d: number, floorY: number, rng: Rng, maxCount = 90): Matrix4[] {
   const mats: Matrix4[] = [];
   const sz = model.size;
+  let pivot = sz.y / 2;
   const push = (p: Vector3, rot: [number, number, number], scale: number) => {
-    _e.set(rot[0], rot[1], rot[2]);
+    _e.set(rot[0], rot[1], rot[2], "YXZ");
     _q.setFromEuler(_e);
     _s.setScalar(scale);
+    // Models rest on a bottom pivot. Rotate around the fruit's centre so
+    // tilted cherries and pears do not swing into the neighbouring cell.
+    const half = pivot * scale;
+    _p.set(0, half, 0).applyQuaternion(_q);
+    p.y += half;
+    p.sub(_p);
     mats.push(new Matrix4().compose(p, _q, _s));
   };
   switch (model.rest) {
     case "round":
     case "small": {
-      const r = Math.max(sz.x, sz.z) / 2;
-      const h = sz.y;
-      let layer = hexLayer(w, d, r, floorY, rng);
-      let li = 0;
-      while (layer.length && mats.length < maxCount && li < 4) {
-        for (const p of layer) {
-          if (mats.length >= maxCount) break;
-          const tilt = model.rest === "small" ? 1.2 : 0.35;
-          const sink = li === 0 ? 0 : -h * 0.08;
-          push(new Vector3(p.x, p.y + sink, p.z), [rng.range(-tilt, tilt), rng.range(0, Math.PI * 2), rng.range(-tilt, tilt)], rng.range(0.92, 1.08));
+      const small = model.rest === "small";
+      const width = Math.max(sz.x, sz.z);
+      const tall = !small && sz.y > width * 1.65;
+      // Stems give paired cherries a deceptively tall bounding box.
+      // Pack by the flesh and pivot around it, leaving the stems free.
+      const body = model.parts[0]?.geometry;
+      if (small && body && !body.boundingBox) body.computeBoundingBox();
+      const fruit = small && body?.boundingBox ? body.boundingBox.getSize(new Vector3()) : sz;
+      const pair = small && sz.y > fruit.y * 2;
+      const r = pair ? Math.sqrt(fruit.x * fruit.z) * 0.52 : width * (tall ? 0.62 : 0.5);
+      const depth = Math.min(fruit.y, width);
+      pivot = depth / 2;
+      const tilt = small ? 0.72 : 0.48;
+      const layers = small || r > 0.047 ? 2 : 3;
+      for (let li = 0; li < layers; li++) {
+        const height = floorY + li * depth * 0.78;
+        const layer = hexLayer(w, d, r, height, rng, li * r * 0.95);
+        if (!layer.length || mats.length === maxCount) break;
+        // A capped pile of small fruit should taper above the centre,
+        // never stop halfway down a row at the instance limit.
+        if (layer.length > maxCount - mats.length) {
+          const dist = (p: Vector3) => (p.x / w) ** 2 + (p.z / d) ** 2;
+          layer.sort((a, b) => dist(a) - dist(b));
+          layer.length = maxCount - mats.length;
         }
-        li++;
-        // next layer sits in the hollows, shrinking towards a heap
-        layer = hexLayer(w, d, r, floorY + li * h * 0.68, rng, li * r * 1.05);
+        for (const p of layer) {
+          const heightBias = 1 - (p.x / w) ** 2 - (p.z / d) ** 2;
+          p.y += li * depth * (rng.range(-0.04, 0.04) + heightBias * 0.065);
+          // Pears rest at the bulb, often tipped on their side against
+          // a neighbour, with their necks pointing in different directions.
+          const lean = tall ? rng.range(0.42, 1.58) : rng.range(-tilt, tilt);
+          const roll = rng.range(-tilt, tilt);
+          push(p, [lean, rng.range(0, Math.PI * 2), roll], rng.range(0.92, 1.07) * (pair ? 1.16 : 1));
+        }
       }
       break;
     }
@@ -176,10 +223,11 @@ export function pileMatrices(model: ProduceModel, w: number, d: number, floorY: 
         wd *= scale;
       }
       const spacing = model.rest === "bunch" ? 0.78 : 1.04;
-      const rows = Math.max(1, Math.floor(d / (wd * spacing)));
       const per = Math.max(1, Math.floor(w / (l * 1.02)));
-      for (let layer = 0; layer < 2; layer++) {
-        const lr = layer === 0 ? rows : Math.max(1, rows - 1);
+      const rows = Math.max(1, Math.min(Math.floor(d / (wd * spacing)), Math.floor(maxCount / per)));
+      const layers = model.rest === "long" && sz.y < 0.06 ? 3 : 2;
+      for (let layer = 0; layer < layers; layer++) {
+        const lr = Math.max(1, rows - layer);
         const z0 = -((lr - 1) * wd * spacing) / 2;
         for (let j = 0; j < lr; j++) {
           for (let i = 0; i < per; i++) {
@@ -188,7 +236,7 @@ export function pileMatrices(model: ProduceModel, w: number, d: number, floorY: 
             const yaw = model.rest === "bunch" ? rng.range(-0.18, 0.18) : rng.range(-0.06, 0.06);
             const flip = rng.next() < 0.5 ? Math.PI : 0;
             push(
-              new Vector3(x + rng.range(-0.01, 0.01), floorY + layer * sz.y * scale * 0.72, z0 + j * wd * spacing + (layer ? 0 : 0)),
+              new Vector3(x + rng.range(-0.01, 0.01), floorY + layer * sz.y * scale * 0.72, z0 + j * wd * spacing),
               [rng.range(-0.08, 0.08), yaw + flip, rng.range(-0.04, 0.04)],
               scale * rng.range(0.95, 1.05),
             );
@@ -243,10 +291,22 @@ export function pileMatrices(model: ProduceModel, w: number, d: number, floorY: 
   return mats;
 }
 
-function instancesFor(model: ProduceModel, matrices: Matrix4[], parent: Object3D, shadows: boolean) {
+function instancesFor(model: ProduceModel, matrices: Matrix4[], parent: Object3D, shadows: boolean, rng: Rng) {
+  // Subtle variations in ripeness and light within a pile. Every submesh
+  // (skin, stem, leaves) receives the same tint for a given fruit.
+  const top = matrices.reduce((y, m) => Math.max(y, m.elements[13]), 0);
+  const colors = model.rest === "package" ? null : matrices.map((m) => {
+    const warmth = rng.range(-0.08, 0.08);
+    const depth = Math.min(1, (top - m.elements[13]) / model.size.y);
+    const light = (1 - depth * 0.22) * rng.range(0.88, 1.09);
+    return new Color(1 + warmth, 1, 1 - warmth).multiplyScalar(light);
+  });
   for (const part of model.parts) {
     const im = new InstancedMesh(part.geometry, part.material, matrices.length);
-    matrices.forEach((m, i) => im.setMatrixAt(i, m));
+    matrices.forEach((m, i) => {
+      im.setMatrixAt(i, m);
+      if (colors) im.setColorAt(i, colors[i]);
+    });
     im.instanceMatrix.needsUpdate = true;
     im.castShadow = shadows;
     im.receiveShadow = true;
@@ -267,33 +327,19 @@ export interface TagInfo {
 }
 
 export function drawTag(canvas: HTMLCanvasElement, info: TagInfo) {
-  const lines: any[] = [{ text: info.title, size: 46, weight: "700" }];
-  if (info.soldOut) lines.push({ text: "✕ Sold out", size: 48, color: "#ff9a8a" });
-  else lines.push({ text: info.price + (info.unit ? ` / ${info.unit}` : ""), size: 54, color: "#ffe08a" });
-  if (info.oldPrice && !info.soldOut) lines.push({ text: info.oldPrice, size: 30, color: "rgba(255,255,255,0.55)" });
-  drawChalkboard(canvas, lines, { frame: "#8a5a32", board: "#1f2b24", dir: info.dir });
-  if (info.oldPrice && !info.soldOut) {
-    // strike-through the old price
-    const ctx = canvas.getContext("2d")!;
-    const total = lines.reduce((a: number, l: any) => a + l.size * 1.18, 0);
-    const y = canvas.height / 2 - total / 2 + (lines[0].size + lines[1].size) * 1.18 + 16;
-    ctx.strokeStyle = "rgba(255,140,120,0.9)";
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(canvas.width * 0.36, y);
-    ctx.lineTo(canvas.width * 0.64, y);
-    ctx.stroke();
-  }
+  paintTicket(canvas, info);
 }
 
 export function makeTagMesh(info: TagInfo): { mesh: Mesh; canvas: HTMLCanvasElement; texture: CanvasTexture } {
   const canvas = makeCanvas(384, 224);
   drawTag(canvas, info);
   const texture = toTexture(canvas, true, false, 8);
-  const mat = new MeshStandardMaterial({ map: texture, roughness: 0.85, metalness: 0 });
-  const g = new PlaneGeometry(0.2, 0.2 * (224 / 384));
+  const mat = new MeshStandardMaterial({
+    map: texture, roughness: 0.85, metalness: 0,
+    emissiveMap: texture, emissive: 0xffffff, emissiveIntensity: 0,
+  });
+  const g = new PlaneGeometry(ticket.width, ticket.height);
   const mesh = new Mesh(g, mat);
-  mesh.castShadow = true;
   return { mesh, canvas, texture };
 }
 
@@ -323,42 +369,49 @@ export function buildCrate(model: ProduceModel, info: TagInfo, seed: number, sha
   const pile = new Group();
   group.add(pile);
 
-  if (model.rest === "small") {
+  // Use a shallow false bottom for short produce. The shelf is still the
+  // original size and its slatted rim is 15 cm high.
+  const slender = model.rest === "small" && model.size.x > 2 * model.size.z;
+  if (model.rest === "small" && !slender) {
     // 3 × 2 chip-wood punnets heaped with small produce
     const pw = iw / 3 - 0.008;
     const pd = id / 2 - 0.008;
     const ph = 0.07;
     const pun = punnetParts(pw, pd, ph);
+    const punnets = new InstancedMesh(pun.g, pun.m, 6);
+    const fruit: Matrix4[] = [];
+    const pose = new Matrix4();
     for (let j = 0; j < 2; j++)
       for (let i = 0; i < 3; i++) {
         const x = -iw / 2 + pw / 2 + 0.004 + i * (pw + 0.008);
         const z = -id / 2 + pd / 2 + 0.004 + j * (pd + 0.008);
-        const pm = new Mesh(pun.g, pun.m);
-        pm.position.set(x, 0.016, z);
-        pm.rotation.y = rng.range(-0.03, 0.03);
-        pm.castShadow = shadows;
-        pm.receiveShadow = true;
-        pile.add(pm);
-        const sub = new Group();
-        sub.position.set(x, 0.016 + 0.006, z);
-        sub.rotation.y = pm.rotation.y;
-        const mats = pileMatrices(model, pw - 0.01, pd - 0.01, 0, rng, 26);
-        instancesFor(model, mats, sub, shadows);
-        pile.add(sub);
+        pose.makeRotationY(rng.range(-0.025, 0.025)).setPosition(x, 0.098, z);
+        punnets.setMatrixAt(j * 3 + i, pose);
+        const mats = pileMatrices(model, pw - 0.01, pd - 0.01, 0.042, rng, 26);
+        for (const mat of mats) fruit.push(mat.premultiply(pose));
       }
+    punnets.castShadow = shadows;
+    punnets.receiveShadow = true;
+    pile.add(punnets);
+    instancesFor(model, fruit, pile, shadows, rng);
   } else {
-    const liner = linerParts();
+    // Narrow peppers are stacked lengthwise like the other long vegetables.
+    const produce: ProduceModel = slender ? { ...model, rest: "long" } : model;
+    const mats = pileMatrices(produce, iw, id, 0.02, rng, slender ? 60 : 90);
+    const liner = linerParts(mats, produce.size);
     const lm = new Mesh(liner.g, liner.m);
+    let top = 0;
+    for (const m of mats) top = Math.max(top, m.elements[13] + model.size.y);
+    lm.position.y = Math.min(0.092, Math.max(0, 0.212 - top));
+    for (const m of mats) m.elements[13] += lm.position.y;
     lm.receiveShadow = true;
     group.add(lm);
-    const mats = pileMatrices(model, iw, id, 0.02, rng, 90);
-    instancesFor(model, mats, pile, shadows);
+    instancesFor(produce, mats, pile, shadows, rng);
   }
 
-  // price tag clipped to the front slat, tilted up towards the shopper
   const tag = makeTagMesh(info);
-  tag.mesh.position.set(W * 0.26, 0.11, D / 2 + 0.012);
-  tag.mesh.rotation.set(-0.12, 0, rng.range(-0.04, 0.04));
+  tag.mesh.position.set(ticket.x, ticket.y, ticket.z);
+  tag.mesh.rotation.x = ticket.angle;
   group.add(tag.mesh);
 
   // hit volume (crate + heap)
@@ -367,7 +420,18 @@ export function buildCrate(model: ProduceModel, info: TagInfo, seed: number, sha
   box.getSize(size);
   const center = new Vector3();
   box.getCenter(center);
-  const hit = new Mesh(new BoxGeometry(Math.max(size.x, W), Math.max(size.y, 0.2) + 0.04, Math.max(size.z, D) + 0.04), hitMat);
+  // Keep the rear edge of the hit volume below the next tier's price
+  // ticket. A full padded box steals clicks above tall piles of herbs.
+  const height = Math.max(size.y, 0.21);
+  center.y = height / 2;
+  const bounds = new BoxGeometry(Math.max(size.x, W), height, Math.max(size.z, D) + 0.012);
+  const corners = bounds.getAttribute("position");
+  for (let i = 0; i < corners.count; i++) {
+    if (corners.getZ(i) < 0 && corners.getY(i) > 0) {
+      corners.setY(i, Math.min(height, 0.265) - center.y);
+    }
+  }
+  const hit = new Mesh(bounds, hitMat);
   hit.position.copy(center);
   group.add(hit);
   return { group, pile, hit, tag, focus: center.clone() };

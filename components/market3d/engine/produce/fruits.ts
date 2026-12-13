@@ -242,7 +242,7 @@ export function banana(ctx: BuildCtx): ProduceModel {
 export function grapes(ctx: BuildCtx): ProduceModel {
   const green = ctx.variant === "green";
   const n = ctx.detail === "hero" ? 64 : 34;
-  const berries = [];
+  const berries: IcosahedronGeometry[] = [];
   const placed: Vector3[] = [];
   const r0 = 0.0105;
   let tries = 0;

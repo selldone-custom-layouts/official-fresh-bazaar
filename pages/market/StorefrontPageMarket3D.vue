@@ -18,15 +18,23 @@
           <div v-else class="fm3d__loader-emoji">🧺</div>
           <h1>{{ shopTitle }}</h1>
           <p>{{ T("market") }}</p>
-          <div class="fm3d__bar"><span :style="{ width: Math.round(progress * 100) + '%' }"></span></div>
-          <small>{{ progressLabel }}</small>
-          <div v-if="error" class="fm3d__error">{{ error }}</div>
+          <div v-if="error" class="fm3d__error" role="alert">
+            {{ error }}
+            <div>
+              <button @click="retry">{{ T("retry") }}</button>
+              <router-link :to="{ name: shopRoute }">{{ T("classic") }}</router-link>
+            </div>
+          </div>
+          <template v-else>
+            <progress class="fm3d__bar" :value="progress" max="1" :aria-label="T('loading')"></progress>
+            <small role="status">{{ progressLabel }}</small>
+          </template>
         </div>
       </div>
     </transition>
 
     <!-- ── Top bar -->
-    <header class="fm3d__top">
+    <header class="fm3d__top" :inert="!ready || cartOpen">
       <router-link :to="{ name: shopRoute }" class="fm3d__brand" :title="T('classic')">
         <img v-if="shopLogo" :src="shopLogo" alt="" />
         <div>
@@ -36,11 +44,16 @@
       </router-link>
 
       <transition name="fm-fade">
-        <div v-if="ready && currentStallTitle" :key="currentStallTitle" class="fm3d__now">{{ currentStallTitle }}</div>
+        <button v-if="ready && !selected && currentStallTitle" class="fm3d__now" :title="T('courtyard')" :aria-label="T('courtyard')" @click="courtyard">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 5 4 11l6 6M4 11h10a6 6 0 0 1 6 6v2" />
+          </svg>
+          <span>{{ currentStallTitle }}</span>
+        </button>
       </transition>
 
       <div class="fm3d__actions">
-        <button class="fm3d__btn" :title="muted ? T('sound_on') : T('sound_off')" :aria-label="T('sound_off')" @click="toggleSound">
+        <button class="fm3d__btn" :title="muted ? T('sound_on') : T('sound_off')" :aria-label="muted ? T('sound_on') : T('sound_off')" @click="toggleSound">
           <svg v-if="!muted" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor" /><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
           <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor" /><path d="M16.5 9.5l5 5M21.5 9.5l-5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
         </button>
@@ -51,7 +64,7 @@
           <img v-if="userAvatar" :src="userAvatar" alt="" class="fm3d__avatar" />
           <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zm0 2c-4.4 0-8 2.4-8 5.4V21h16v-1.6c0-3-3.6-5.4-8-5.4z" fill="currentColor" /></svg>
         </button>
-        <button class="fm3d__btn fm3d__btn--cart" :class="{ bump: cartBump }" :aria-label="T('basket')" @click="cartOpen = true">
+        <button ref="basketButton" class="fm3d__btn fm3d__btn--cart" :class="{ bump: cartBump }" :aria-label="T('basket')" @click="cartOpen = true">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14l-1.4 9.2A2 2 0 0 1 15.6 20H8.4a2 2 0 0 1-2-1.8zM8.5 9 12 3.5 15.5 9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /><path d="M9 12.5v4M12 12.5v4M15 12.5v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
           <span v-if="basketCount" class="fm3d__badge">{{ basketCount }}</span>
         </button>
@@ -67,7 +80,8 @@
     >
       <b>{{ hoverProduct.title }}</b>
       <em v-if="hoverProduct.title_en && hoverProduct.title_en !== hoverProduct.title" dir="auto" class="fm-fa">{{ hoverProduct.title_en }}</em>
-      <span>{{ hoverProduct.price }}<template v-if="hoverProduct.unit"> / {{ hoverProduct.unit }}</template></span>
+      <span v-if="hoverProduct.soldOut">{{ T("sold_out") }}</span>
+      <span v-else>{{ hoverProduct.price }}<template v-if="hoverProduct.unit"> / {{ hoverProduct.unit }}</template></span>
       <small>{{ T("inspect") }}</small>
     </div>
 
@@ -102,18 +116,39 @@
     </transition>
 
     <!-- ── Stall navigator -->
-    <nav v-if="ready && stalls.length" class="fm3d__stalls" :aria-label="T('stalls')">
-      <button
-        v-for="(s, i) in stalls"
-        :key="s.id"
-        class="fm3d__stall"
-        :class="{ active: i === currentStall }"
-        @click="goStall(i)"
-      >
-        <img v-if="s.image" :src="s.image" alt="" />
-        <span v-else class="fm3d__stall-dot" :style="{ background: stallColor(i) }"></span>
-        {{ s.title }}<small v-if="s.parts > 1" class="fm3d__stall-part">{{ s.part }}</small>
+    <nav v-if="ready && stalls.length" class="fm3d__stalls" :inert="!!selected || cartOpen" :aria-label="counter ? currentStallTitle : T('stalls')">
+      <button v-if="counter" class="fm3d__stall active fm3d__all" :title="T('all_stalls')" :aria-label="T('all_stalls')" @click="showStalls">
+        <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 12v8h16v-8M3 9l2-6h14l2 6M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0M9 9l1-6m5 6-1-6M9 20v-5h6v5" />
+        </svg>
+        <span>{{ T("stalls") }}</span>
       </button>
+      <div ref="strip" :key="counter?.id ?? 'categories'" class="fm3d__strip" @wheel="scrollStrip">
+        <template v-if="counter">
+          <button v-for="p in counter.products" :key="p.id" class="fm3d__stall fm3d__pick" @click="pickProduct(p.id)">
+            <img v-if="p.thumb" :src="p.thumb" alt="" />
+            <span>
+              <b dir="auto">{{ p.title }}</b>
+              <small v-if="p.soldOut">{{ T("sold_out") }}</small>
+              <small v-else>{{ p.price }}<template v-if="p.unit"> / {{ p.unit }}</template></small>
+            </span>
+          </button>
+          <button v-if="counter.more" class="fm3d__stall" @click="openCategory(currentStall)">{{ T("more") }}</button>
+        </template>
+        <template v-else>
+          <button
+            v-for="(s, i) in stalls"
+            :key="s.id"
+            class="fm3d__stall"
+            :class="{ active: i === currentStall }"
+            @click="goStall(i)"
+          >
+            <img v-if="s.image" :src="s.image" alt="" />
+            <span v-else class="fm3d__stall-dot" :style="{ background: stallColor(i) }"></span>
+            {{ s.title }}<small v-if="s.parts > 1" class="fm3d__stall-part">{{ s.part }}</small>
+          </button>
+        </template>
+      </div>
     </nav>
 
     <!-- ── Hint -->
@@ -123,23 +158,30 @@
 
     <div v-if="ready && !stalls.length" class="fm3d__empty">{{ T("no_products") }}</div>
 
-    <market-joystick v-if="ready && isTouch && !selected" @move="onJoystick" />
+    <market-joystick v-if="ready && isTouch && !selected && !cartOpen" @move="onJoystick" />
 
     <!-- ── Inspection -->
-    <div ref="showcase" class="fm3d__showcase" v-show="selected"></div>
+    <div ref="showcase" class="fm3d__showcase" v-show="selected">
+      <button v-if="photo" class="fm3d__photo" @click="photo = null" :aria-label="T('back')">
+        <img :src="photo" :alt="selected?.title" @error="photo = null" />
+        <span>↻ 3D</span>
+      </button>
+    </div>
     <button v-if="selected" class="fm3d__back" @click="closeProduct">‹ {{ T("back") }}</button>
     <market-product-panel
       v-if="selected"
       :product="selected.raw"
+      :showing-photo="!!photo"
       :stall-title="selectedStallTitle"
       :rtl="rtl"
       :locale="locale"
+      @photo="photo = $event"
       @close="closeProduct"
       @added="onAdded"
     />
 
     <transition name="fm-toast">
-      <div v-if="toast" class="fm3d__toast">✓ {{ toast }}</div>
+      <div v-if="toast" class="fm3d__toast" role="status">✓ {{ toast }}</div>
     </transition>
 
     <market-cart v-model="cartOpen" :rtl="rtl" :locale="locale" />
@@ -165,6 +207,19 @@ import { AWNING_PALETTE } from "../../components/market3d/engine/market/stall";
 let keep: { engine: any; raw: RawStall[]; stalls: any[]; timer: any; key: string } | null = null;
 const KEEP_MS = 15 * 60 * 1000;
 
+// A hot replacement creates a new module with its own cache. Release the old WebGL
+// context immediately instead of running the old timer against the updated assets.
+let replaced = false;
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    replaced = true;
+    if (!keep) return;
+    clearTimeout(keep.timer);
+    keep.engine.dispose();
+    keep = null;
+  });
+}
+
 export default {
   name: "StorefrontPageMarket3D",
   mixins: [CurrencyMixin, ProductMixin],
@@ -179,11 +234,17 @@ export default {
     raw: [] as RawStall[],
     stalls: [] as any[],
     currentStall: -1,
+    browsing: false,
     hover: null as any,
     selected: null as any,
+    photo: null as string | null,
     cartOpen: false,
     cartBump: false,
     toast: null as string | null,
+    toastTimer: 0,
+    bumpTimer: 0,
+    hintTimer: 0,
+    fallbackTimer: 0,
     verse: null as null | { id: string; index: number; line: number },
     verseTimers: [] as any[],
     verseCount: {} as Record<string, number>,
@@ -221,6 +282,9 @@ export default {
     currentStallTitle(): string {
       return this.stalls[this.currentStall]?.title || "";
     },
+    counter(): any {
+      return this.browsing ? this.stalls[this.currentStall] : null;
+    },
     /** keep tooltips on screen: open them to the left of the pointer near the right edge */
     tipFlip(): boolean {
       if (!this.hover) return false;
@@ -249,6 +313,10 @@ export default {
     },
   },
   watch: {
+    cartOpen(open: boolean) {
+      if (open && this.verse) this.closeVerse();
+      this.engine?.setInputEnabled(!open && !this.selected);
+    },
     currencyKey() {
       if (!this.engine || !this.raw.length) return;
       this.stalls = this.mapStalls(this.raw);
@@ -272,7 +340,7 @@ export default {
 
     if (!this.hasWebGL()) {
       this.error = this.T("webgl");
-      setTimeout(() => this.$router.replace({ name: this.shopRoute }), 1800);
+      this.fallbackTimer = window.setTimeout(() => this.$router.replace({ name: this.shopRoute }), 1800);
       return;
     }
 
@@ -285,6 +353,7 @@ export default {
       this.stalls = keep.stalls;
       keep = null;
       this.engine.attach(this.$refs.stage as HTMLElement, this.engineEvents());
+      this.engine.setMuted(this.muted);
       if (this.engine.ready) {
         this.ready = true;
         this.showHint = false;
@@ -310,17 +379,22 @@ export default {
       await engine.build(this.stalls.map((s: any) => ({ id: s.id, title: s.title, image: s.image, products: s.products, more: s.more, dir: this.rtl ? "rtl" : "ltr" })), { shopTitle: this.shopTitle, rtl: this.rtl });
     } catch (e: any) {
       console.error("Fresh Market 3D failed", e);
-      this.error = e?.message || String(e);
+      this.error = this.T("failed");
     }
   },
   beforeUnmount() {
     this.unmounted = true;
+    clearTimeout(this.toastTimer);
+    clearTimeout(this.bumpTimer);
+    clearTimeout(this.hintTimer);
+    clearTimeout(this.fallbackTimer);
     this.stopVerse();
     window.removeEventListener("keydown", this.onKey);
     this.$store.commit("setGlobalStyle", { header_mode: this.prevHeaderMode });
     this.$store.commit("setForceHideNavigation", false);
     this.showcase?.dispose();
-    if (this.engine && !this.engine.isDisposed) {
+    if (replaced || this.error) this.engine?.dispose();
+    else if (this.engine && !this.engine.isDisposed) {
       // keep the built market for a while instead of rebuilding it on the next visit
       this.engine.pause();
       const engine = this.engine;
@@ -337,6 +411,9 @@ export default {
     }
   },
   methods: {
+    retry() {
+      window.location.reload();
+    },
     T(k: any) {
       return marketT(this.locale, k);
     },
@@ -349,22 +426,35 @@ export default {
       }
       this.engine?.startSound();
       this.engine?.setMuted(this.muted);
+      if (this.muted && this.verse) {
+        this.stopVerse();
+        this.verse.line = this.verseItem.en.length;
+        this.engine?.figureHush(this.verse.id);
+      }
     },
     engineEvents() {
       return {
         onProgress: (p: number, label: string) => {
           this.progress = p;
-          this.progressLabel = label === "sky" ? this.T("loading_sky") : label === "plaza" ? this.T("loading_plaza") : label === "bazaar" ? this.T("loading_bazaar") : label === "ready" ? this.T("ready") : `${this.T("loading")} · ${label}`;
+          const stages: Record<string, string> = { sky: "loading_sky", plaza: "loading_plaza", bazaar: "loading_bazaar", people: "loading_people", ready: "ready" };
+          this.progressLabel = stages[label] ? this.T(stages[label]) : `${this.T("loading")} · ${label}`;
         },
         onReady: () => {
           this.ready = true;
-          setTimeout(() => (this.showHint = false), 9000);
+          this.hintTimer = window.setTimeout(() => (this.showHint = false), 9000);
         },
         onHover: (h: any) => (this.hover = h),
         onSelect: (productId: number, stallIndex: number) => this.openProduct(productId, stallIndex),
-        onStallFocus: (i: number) => (this.currentStall = i),
+        onStallFocus: (i: number) => {
+          if (this.currentStall !== i) this.browsing = false;
+          this.currentStall = i;
+        },
+        onBrowse: () => this.browseCounter(),
         onMore: (i: number) => this.openCategory(i),
-        onFirstMove: () => setTimeout(() => (this.showHint = false), 2500),
+        onFirstMove: () => {
+          clearTimeout(this.hintTimer);
+          this.hintTimer = window.setTimeout(() => (this.showHint = false), 2500);
+        },
         onFigure: (id: string) => this.openVerse(id),
       };
     },
@@ -390,14 +480,14 @@ export default {
         const synth = window.speechSynthesis;
         if (!synth || this.muted) return false;
         const voices = synth.getVoices();
-        // English is the primary text; a deep, unhurried English voice reads it
+        const fa = /^fa/i.test(this.locale) && voices.find((v) => /^fa/i.test(v.lang));
         const en =
           voices.find((v) => /^en/i.test(v.lang) && /(male|david|guy|ryan|george|daniel|christopher|eric|davis|andrew|brian)/i.test(v.name) && !/female/i.test(v.name)) ||
           voices.find((v) => /^en-(GB|US)/i.test(v.lang)) ||
           voices.find((v) => /^en/i.test(v.lang));
-        const voice = en;
+        const voice = fa || en;
         if (!voice) return false;
-        const lines: string[] = item.en;
+        const lines: string[] = fa ? item.fa : item.en;
         lines.forEach((l, i) => {
           const u = new SpeechSynthesisUtterance(l);
           u.voice = voice;
@@ -498,12 +588,49 @@ export default {
     },
     goStall(i: number) {
       if (this.selected) this.closeProduct(false);
+      this.engine?.startSound();
       this.engine?.focusStall(i);
+      this.browseCounter();
+    },
+    browseCounter() {
+      if (this.verse) this.closeVerse();
       this.showHint = false;
+      this.browsing = true;
+      this.focusStrip();
+    },
+    focusStrip() {
+      this.$nextTick(() => {
+        const strip = this.$refs.strip as HTMLElement;
+        const button = strip?.querySelector<HTMLElement>(".active") || strip?.querySelector<HTMLElement>("button");
+        button?.focus({ preventScroll: true });
+        button?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      });
+    },
+    showStalls() {
+      this.browsing = false;
+      this.focusStrip();
+    },
+    scrollStrip(e: WheelEvent) {
+      const strip = e.currentTarget as HTMLElement;
+      if (e.ctrlKey || e.deltaX || strip.scrollWidth <= strip.clientWidth) return;
+      e.preventDefault();
+      strip.scrollLeft += (this.rtl ? -1 : 1) * e.deltaY * (e.deltaMode === 1 ? 18 : 1);
+    },
+    courtyard() {
+      if (this.verse) this.closeVerse();
+      this.engine?.courtyard();
+      this.showStalls();
+    },
+    pickProduct(id: number) {
+      this.engine?.startSound();
+      this.engine?.focusProduct(id, this.currentStall);
+      this.openProduct(id, this.currentStall);
     },
     async openProduct(productId: number, stallIndex: number) {
       const p = this.findProduct(productId, stallIndex);
       if (!p) return;
+      if (this.verse) this.closeVerse();
+      this.browsing = true;
       this.selected = { ...p, stallIndex };
       this.hover = null;
       this.engine?.setInputEnabled(false);
@@ -511,24 +638,51 @@ export default {
       await this.$nextTick();
       if (!this.showcase) {
         const { Showcase } = await import("../../components/market3d/engine/Showcase");
+        if (this.unmounted || this.selected?.id !== productId) return;
         this.showcase = markRaw(new Showcase(this.$refs.showcase as HTMLElement));
       }
       const { detectKind } = await import("../../components/market3d/engine/produce/catalog");
+      if (this.unmounted || this.selected?.id !== productId) return;
       this.showcase.resize();
       this.showcase.show(p.kind || detectKind(p.raw, this.stalls[stallIndex]?.title), p.image, p.thumb);
     },
     closeProduct(back = true) {
+      this.photo = null;
       this.selected = null;
       this.showcase?.stop();
-      this.engine?.setInputEnabled(true);
+      this.engine?.setInputEnabled(!this.cartOpen);
       if (back) this.engine?.backToStall();
     },
-    onAdded({ product }: any) {
-      this.engine?.hop(product.id);
-      this.toast = this.T("added");
+    onAdded({ product, count, updated }: any) {
+      if (this.unmounted) return;
+      this.engine?.ambience.basketAdded();
+      this.toast = [this.T(updated ? "updated" : "added"), product.title, [count, product.unit].filter(Boolean).join(" ")].filter(Boolean).join(" · ");
+      clearTimeout(this.bumpTimer);
+      clearTimeout(this.toastTimer);
+      const target = this.$refs.basketButton as HTMLElement;
+      const thumb = this.selected?.thumb;
+      if (thumb && target && !this.cartOpen && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        const from = (this.$refs.showcase as HTMLElement).getBoundingClientRect();
+        const to = target.getBoundingClientRect();
+        const chip = document.createElement("img");
+        chip.src = thumb;
+        chip.alt = "";
+        chip.style.cssText = "position:absolute;z-index:11;width:60px;height:60px;object-fit:cover;border-radius:50%;pointer-events:none;box-shadow:0 6px 24px #0004";
+        const x = from.left + from.width / 2 - 30, y = from.top + from.height / 2 - 30;
+        chip.style.left = x + "px";
+        chip.style.top = y + "px";
+        this.$el.appendChild(chip);
+        const dx = to.left + to.width / 2 - 30 - x, dy = to.top + to.height / 2 - 30 - y;
+        const flight = chip.animate([
+          { transform: "scale(1.2)", opacity: 0 },
+          { transform: `translate(${dx * 0.34}px, ${dy * 0.57}px)`, opacity: 1, offset: 0.38 },
+          { transform: `translate(${dx}px, ${dy}px) scale(0.35)`, opacity: 0.8 },
+        ], { duration: 480, easing: "ease-in-out" });
+        flight.onfinish = flight.oncancel = () => chip.remove();
+      }
       this.cartBump = true;
-      setTimeout(() => (this.cartBump = false), 700);
-      setTimeout(() => (this.toast = null), 2200);
+      this.bumpTimer = window.setTimeout(() => (this.cartBump = false), 700);
+      this.toastTimer = window.setTimeout(() => (this.toast = null), 2600);
     },
     openCategory(i: number) {
       const s = this.stalls[i];
@@ -546,7 +700,10 @@ export default {
     onKey(e: KeyboardEvent) {
       if (e.key === "Escape") {
         if (this.cartOpen) this.cartOpen = false;
+        else if (this.photo) this.photo = null;
         else if (this.selected) this.closeProduct();
+        else if (this.verse) this.closeVerse();
+        else if (this.currentStall >= 0) this.courtyard();
       }
     },
   },
@@ -554,11 +711,19 @@ export default {
 </script>
 
 <style scoped>
+:global(html:has(.fm3d)), :global(body:has(.fm3d)) {
+  overflow: hidden !important;
+}
+.fm3d :deep(:focus-visible) {
+  outline: 3px solid #45c9c4;
+  outline-offset: -3px;
+}
 .fm3d {
   position: fixed;
   inset: 0;
   z-index: 5;
   overflow: hidden;
+  overflow: clip;
   background: #d9b48e;
   color: #fff;
   font-feature-settings: "tnum";
@@ -578,7 +743,7 @@ export default {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: radial-gradient(ellipse at 50% 55%, transparent 55%, rgba(30, 14, 4, 0.38) 100%);
+  background: linear-gradient(180deg, rgba(12, 21, 22, 0.32), transparent 16%, transparent 83%, rgba(17, 15, 11, 0.32));
 }
 
 /* loader */
@@ -589,7 +754,7 @@ export default {
   display: grid;
   place-items: center;
   background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='72' height='72' viewBox='0 0 72 72'><g fill='none' stroke='%23fff3dc' stroke-opacity='0.16' stroke-width='1.4'><path d='M36 6l8.5 21.5L66 36l-21.5 8.5L36 66l-8.5-21.5L6 36l21.5-8.5z'/><path d='M36 18l5 13 13 5-13 5-5 13-5-13-13-5 13-5z'/><circle cx='36' cy='36' r='4'/><path d='M0 0l12 12M72 0L60 12M0 72l12-12M72 72L60 60'/></g></svg>") center / 72px 72px repeat,
-    radial-gradient(ellipse at 50% 30%, #ffd9a6 0%, #e89b5a 45%, #7a3d1c 100%);
+    radial-gradient(ellipse at 50% 30%, #265557 0%, #163a40 45%, #0c202a 100%);
 }
 .fm3d__loader-card {
   text-align: center;
@@ -625,18 +790,20 @@ export default {
   font-size: 12px;
 }
 .fm3d__bar {
+  display: block;
+  appearance: none;
+  border: none;
   height: 6px;
-  width: 260px;
+  width: min(260px, 75vw);
   margin: 0 auto 10px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.25);
   overflow: hidden;
 }
-.fm3d__bar span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, #3cc0c8, #1a8f9a 60%, #f2c84a);
+.fm3d__bar::-webkit-progress-bar { background: transparent; }
+.fm3d__bar::-webkit-progress-value {
+  border-radius: 999px;
+  background: linear-gradient(90deg, #42c8bb, #f8cf82);
   transition: width 0.35s ease;
 }
 .fm3d__loader small {
@@ -649,6 +816,12 @@ export default {
   padding: 10px 14px;
   border-radius: 12px;
   font-size: 13px;
+}
+.fm3d__error :is(button, a) {
+  display: inline-block;
+  color: #ffe4ab;
+  padding: 10px;
+  text-decoration: underline;
 }
 
 /* top bar */
@@ -710,6 +883,11 @@ export default {
 }
 .fm3d__now {
   position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  max-width: 35%;
   left: 50%;
   transform: translateX(-50%);
   padding: 9px 18px;
@@ -723,6 +901,12 @@ export default {
   -webkit-backdrop-filter: blur(10px);
   white-space: nowrap;
 }
+.fm3d__now span, .fm3d__brand > div {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fm3d.rtl .fm3d__now svg { transform: scaleX(-1); }
 .fm3d__actions {
   display: flex;
   gap: 10px;
@@ -821,9 +1005,6 @@ export default {
 .fm3d__tip .fm-fa {
   font-family: "lang-fa-iransans", "IRANSans", Tahoma, "Segoe UI", sans-serif;
   font-style: normal;
-}
-.fm3d.rtl .fm3d__tip {
-  transform: translate(calc(-100% - 16px), 16px);
 }
 .fm3d__tip b {
   font-size: 15px;
@@ -1008,23 +1189,30 @@ export default {
   position: absolute;
   z-index: 6;
   left: 50%;
-  bottom: 20px;
+  bottom: max(20px, env(safe-area-inset-bottom));
   transform: translateX(-50%);
   max-width: calc(100% - 32px);
   display: flex;
   gap: 8px;
   padding: 8px;
   border-radius: 20px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  background: rgba(36, 20, 8, 0.36);
+  overflow: hidden;
+  background: rgba(25, 23, 18, 0.68);
   border: 1px solid rgba(255, 255, 255, 0.2);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   box-shadow: 0 14px 36px rgba(30, 14, 4, 0.3);
   transition: opacity 0.3s ease, transform 0.3s ease;
 }
-.fm3d__stalls::-webkit-scrollbar {
+.fm3d__strip {
+  display: flex;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  gap: 7px;
+}
+.fm3d__strip::-webkit-scrollbar {
   display: none;
 }
 .fm3d.is-inspecting .fm3d__stalls {
@@ -1071,6 +1259,24 @@ export default {
   background: #fff6e6;
   color: #3a2410;
 }
+.fm3d__stall.fm3d__all {
+  padding: 8px 14px;
+}
+.fm3d__pick {
+  text-align: start;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.fm3d__pick b {
+  display: block;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fm3d__pick small {
+  font-size: 12px;
+  color: #f5d399;
+}
 
 /* hint & misc */
 .fm3d__hint {
@@ -1110,6 +1316,28 @@ export default {
   left: 0;
   right: 420px;
 }
+.fm3d__photo {
+  position: absolute;
+  inset: 5%;
+  z-index: 1;
+  width: 90%;
+  height: 90%;
+  background: #fcf7ed;
+  border-radius: 22px;
+  overflow: hidden;
+  cursor: zoom-out;
+}
+.fm3d__photo img { width: 100%; height: 100%; object-fit: contain; }
+.fm3d__photo span {
+  position: absolute;
+  bottom: 14px;
+  inset-inline-end: 14px;
+  padding: 8px 18px;
+  font-weight: 700;
+  border-radius: 20px;
+  background: #173430;
+  color: #fff;
+}
 .fm3d.rtl .fm3d__showcase {
   right: 0;
   left: 420px;
@@ -1133,6 +1361,9 @@ export default {
   position: absolute;
   z-index: 10;
   left: 50%;
+  max-width: 84%;
+  width: max-content;
+  text-align: center;
   top: 84px;
   transform: translateX(-50%);
   padding: 12px 20px;
@@ -1162,13 +1393,14 @@ export default {
 
 @media (max-width: 760px) {
   .fm3d__top {
-    padding: 10px 12px;
+    padding: max(10px, env(safe-area-inset-top)) 12px 10px;
   }
   .fm3d__brand small {
     display: none;
   }
   .fm3d__now {
-    top: 70px;
+    top: max(70px, calc(env(safe-area-inset-top) + 60px));
+    max-width: 90%;
     font-size: 13px;
     padding: 7px 14px;
   }
@@ -1196,9 +1428,12 @@ export default {
     font-size: 13px;
   }
   .fm3d__stalls {
-    bottom: 12px;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    max-width: calc(100% - 16px);
     border-radius: 16px;
   }
+  .fm3d__all span { display: none; }
+  .fm3d__stall.fm3d__all { padding: 10px; }
   .fm3d__stall {
     font-size: 13px;
   }
@@ -1218,6 +1453,12 @@ export default {
   }
   .fm3d__back {
     top: 66px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fm3d :deep(*) {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
   }
 }
 </style>

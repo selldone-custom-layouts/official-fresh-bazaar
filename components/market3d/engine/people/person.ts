@@ -12,11 +12,14 @@
 import { AnimationAction, AnimationMixer, Bone, Group, LoopOnce, LoopRepeat, MathUtils, Quaternion, SkinnedMesh, Vector3 } from "three";
 import { AvatarAsset, AvatarInfo, CLIPS, ClipRole, PeopleLibrary } from "./library";
 import type { Costume, CostumeHandle } from "./costume";
+import { Expression } from "./expression";
+import { GroceryBag } from "./groceryBag";
 
 export interface PersonOptions {
   /** override clip lists (e.g. seated idles) */
   clips?: Partial<Record<ClipRole, string[]>>;
   costume?: Costume;
+  groceryBag?: boolean;
 }
 
 export type Act = "wave" | "talk" | "listen" | "present" | "look" | "fidget";
@@ -38,6 +41,7 @@ interface StandSlot {
 
 const _q = new Quaternion();
 const _qp = new Quaternion();
+const _inv = new Quaternion();
 const _v = new Vector3();
 const _axis = new Vector3();
 const UP = new Vector3(0, 1, 0);
@@ -59,12 +63,17 @@ export class Person {
 
   private mixer: AnimationMixer;
   private hip: Bone;
+  private readonly toes: Bone[];
+  private readonly spine: Bone | undefined;
   private neck: Bone | undefined;
   private head: Bone | undefined;
+  private readonly expression: Expression;
+  private readonly bag?: GroceryBag;
+  private readonly captured: Array<{ bone: Bone; rotation: Quaternion }>;
   private walk: Loco;
   private slow: Loco;
   private stand = new Map<string, StandSlot>();
-  private current = "";
+  private gesture: Act | null = null;
   private idles: string[] = [];
   private actEnd = 0;
   private idleTimer = 8 + Math.random() * 12;
@@ -88,8 +97,12 @@ export class Person {
     const asset = inst.asset;
     this.info = asset.info;
     this.hip = inst.bones.get("Bip01")!;
+    this.toes = ["Bip01_L_Toe0", "Bip01_R_Toe0"].map((n) => inst.bones.get(n)!).filter(Boolean);
+    this.spine = inst.bones.get("Bip01_Spine1");
     this.neck = inst.bones.get("Bip01_Neck");
     this.head = inst.bones.get("Bip01_Head");
+    this.expression = new Expression(inst.bones);
+    this.captured = [this.spine, this.neck, this.head].flatMap((bone) => bone ? [{ bone, rotation: bone.quaternion.clone() }] : []);
     this.mixer = new AnimationMixer(this.root);
     const set = { ...CLIPS[asset.info.sex], ...(opts.clips || {}) } as Record<ClipRole, string[]>;
     this.set = set;
@@ -119,9 +132,16 @@ export class Person {
     const slot = this.stand.get(first);
     if (slot) {
       slot.w = slot.target = 1;
+      slot.action.setEffectiveWeight(1);
       slot.action.time = Math.random() * slot.action.getClip().duration;
     }
-    this.current = first;
+    // Sample the initial pose before the scene is compiled (especially seated figures).
+    this.mixer.update(0);
+    this.captured.forEach(({ bone, rotation }) => rotation.copy(bone.quaternion));
+    if (opts.groceryBag && !this.info.child) {
+      this.bag = new GroceryBag(this.root, inst.bones, this.info.sex === "f", this.mesh.castShadow);
+      this.bag.update(0, 0, 0);
+    }
   }
 
   private loco(asset: AvatarAsset, name: string): Loco {
@@ -152,23 +172,29 @@ export class Person {
     const name = names[Math.floor(Math.random() * names.length)];
     const slot = name && this.stand.get(name);
     if (!slot) return 0;
+    this.gesture = kind;
     const clipDur = slot.action.getClip().duration;
     const looping = kind === "talk" || kind === "listen";
     slot.action.reset();
     slot.action.setEffectiveWeight(0);
     if (looping) slot.action.time = Math.random() * clipDur * 0.5;
-    const dur = Math.min(maxDur ?? (looping ? 8 : clipDur), looping ? 60 : clipDur) ;
+    const dur = Math.min(maxDur ?? (looping ? 8 : clipDur), looping ? 60 : clipDur);
     this.fadeTo(name);
     this.actEnd = this.t + Math.max(0.5, dur - 0.45);
     return dur;
   }
 
   private fadeTo(name: string) {
-    this.current = name;
     this.stand.forEach((s, n) => (s.target = n === name ? 1 : 0));
   }
 
+  stopTalking() {
+    if (this.gesture === "talk") this.backToIdle();
+  }
+
   private backToIdle() {
+    this.gesture = null;
+    this.actEnd = 0;
     const name = this.idles[Math.floor(Math.random() * this.idles.length)];
     const slot = this.stand.get(name)!;
     if (slot.w < 0.01) slot.action.time = Math.random() * slot.action.getClip().duration;
@@ -188,9 +214,9 @@ export class Person {
 
     // ── locomotion weights and gait phase
     const v = this.speed;
-    const turning = v < 0.25 ? Math.min(0.5, Math.abs(this.turn) * 0.55) : 0;
+    const turning = v < 0.25 ? MathUtils.smoothstep(Math.abs(this.turn), 0.35, 1.65) * 0.44 : 0;
     const target = Math.max(MathUtils.smoothstep(v, 0.03, 0.24), turning);
-    this.locoW += (target - this.locoW) * Math.min(1, dt * 6);
+    this.locoW = MathUtils.damp(this.locoW, target, 8, dt);
     const k = MathUtils.clamp((v - this.slow.speed) / Math.max(0.05, this.walk.speed - this.slow.speed), 0, 1);
     const stride = MathUtils.lerp(this.slow.stride, this.walk.stride, k);
     const vEff = Math.max(v, Math.abs(this.turn) * 0.32, this.locoW > 0.02 ? 0.22 : 0);
@@ -201,11 +227,8 @@ export class Person {
     this.walk.action.setEffectiveWeight(this.locoW * k);
 
     // ── standing layer
-    if (this.actEnd && this.t >= this.actEnd) {
-      this.actEnd = 0;
-      this.backToIdle();
-    }
-    if (!this.busy() && this.locoW < 0.1) {
+    if (this.actEnd && this.t >= this.actEnd) this.backToIdle();
+    if (!this.busy() && this.locoW < 0.1 && !this.lookTarget) {
       this.idleTimer -= dt;
       if (this.idleTimer <= 0) {
         this.idleTimer = 9 + Math.random() * 14;
@@ -224,8 +247,23 @@ export class Person {
     const standW = 1 - this.locoW;
     this.stand.forEach((s) => s.action.setEffectiveWeight(sum > 0 ? (s.w / sum) * standW : 0));
 
+    // The mixer can skip unchanged tracks. Restore the capture before adding
+    // a new look so procedural rotations never accumulate on a held pose.
+    for (const { bone, rotation } of this.captured) bone.quaternion.copy(rotation);
     this.mixer.update(dt);
+    for (const { bone, rotation } of this.captured) rotation.copy(bone.quaternion);
+    // A rescaled walk can float above the paving, especially on the child rig.
+    // Correct only the body group, never the navigation root or motion tracks.
+    const body = this.hip.parent!;
+    body.position.y = 0;
+    if (this.toes.length) {
+      let floor = Infinity;
+      for (const toe of this.toes) floor = Math.min(floor, toe.getWorldPosition(_v).y);
+      body.position.y = MathUtils.clamp(this.root.position.y + 0.003 - floor, -0.035, 0.03);
+    }
     this.updateLook(dt);
+    this.expression.update(dt, this.lookTarget, this.gesture);
+    this.bag?.update(dt, Math.sin(this.phase * Math.PI * 2) * this.locoW, this.turn);
     // keep garments outside the limbs for this exact pose
     this.costume?.update();
   }
@@ -243,16 +281,16 @@ export class Person {
         wantW = 1;
       }
     }
-    // critically damped springs: quick start, soft settle (like a real head turn)
+    // Exact critically damped response stays stable when distant people skip frames.
     const w = 9;
-    const spring = (x: number, vel: number, goal: number) => {
-      const a = w * w * (goal - x) - 2 * w * vel;
-      vel += a * dt;
-      return [x + vel * dt, vel];
-    };
-    [L.yaw, L.vy] = spring(L.yaw, L.vy, wantYaw);
-    [L.pitch, L.vp] = spring(L.pitch, L.vp, wantPitch);
-    L.w += (wantW - L.w) * Math.min(1, dt * 3);
+    const decay = Math.exp(-w * dt);
+    const dy = L.yaw - wantYaw, dp = L.pitch - wantPitch;
+    const sy = (L.vy + w * dy) * dt, sp = (L.vp + w * dp) * dt;
+    L.yaw = wantYaw + (dy + sy) * decay;
+    L.pitch = wantPitch + (dp + sp) * decay;
+    L.vy = (L.vy - w * sy) * decay;
+    L.vp = (L.vp - w * sp) * decay;
+    L.w = MathUtils.damp(L.w, wantW, 5, dt);
     const yaw = L.yaw * L.w;
     const pitch = L.pitch * L.w;
     if (Math.abs(yaw) < 1e-3 && Math.abs(pitch) < 1e-3) return;
@@ -266,14 +304,18 @@ export class Person {
       _q.premultiply(_qp);
       bone.parent.getWorldQuaternion(_qp);
       // local' = parentWorld⁻¹ · R · parentWorld · local
-      const pInv = _qp.clone().invert();
-      bone.quaternion.premultiply(pInv.multiply(_q).multiply(_qp));
+      bone.quaternion.premultiply(_inv.copy(_qp).invert().multiply(_q).multiply(_qp));
     };
-    apply(this.neck, 0.4, 0.35, 0);
-    apply(this.head, 0.6, 0.65, yaw * 0.4);
+    // Lean slightly over the produce and turn the shoulders toward a speaker.
+    const shoulders = (1 - this.locoW) * 0.22;
+    const lean = pitch < 0 ? shoulders : 0;
+    apply(this.spine, shoulders, lean, 0);
+    apply(this.neck, 0.34, 0.35, yaw * shoulders);
+    apply(this.head, 0.66 - shoulders, 0.65 - lean, yaw * (0.34 + shoulders));
   }
 
   dispose() {
+    this.bag?.dispose();
     this.extra.forEach((m) => {
       m.geometry.dispose();
       (m.material as any).dispose?.();

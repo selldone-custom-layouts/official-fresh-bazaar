@@ -5,20 +5,21 @@
  * product. The engine is framework-agnostic: the Vue layer feeds it data and listens to events.
  */
 import {
-  ACESFilmicToneMapping,
   NeutralToneMapping,
   AdditiveBlending,
   BufferAttribute,
   BufferGeometry,
-  Clock,
+  Timer,
   Color,
   Group,
   HalfFloatType,
   MathUtils,
   Mesh,
   MeshStandardMaterial,
+  Plane,
+  PointLight,
   Object3D,
-  PCFSoftShadowMap,
+  PCFShadowMap,
   PerspectiveCamera,
   Points,
   PointsMaterial,
@@ -38,7 +39,9 @@ import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { GTAOPass } from "three/examples/jsm/postprocessing/GTAOPass.js";
 import { buildEnvironment, disposeObject, EnvBuild } from "./market/environment";
 import { buildPersianBazaar, PersianBuild } from "./market/persian";
+import { walkway } from "./market/walkway";
 import { Body, Crowd, StallSpot } from "./people/crowd";
+import { contactShadows } from "./people/contactShadows";
 import { PeopleLibrary, peopleAssetsAvailable, ROSTER } from "./people/library";
 import { Person } from "./people/person";
 import { Character, Outfit } from "./people/characters";
@@ -71,6 +74,7 @@ export interface EngineEvents {
   onHover?: (h: HoverInfo | null) => void;
   onSelect?: (productId: number, stallIndex: number) => void;
   onStallFocus?: (stallIndex: number) => void;
+  onBrowse?: (stallIndex: number) => void;
   onMore?: (stallIndex: number) => void;
   onFirstMove?: () => void;
   /** a historical figure was clicked */
@@ -84,7 +88,7 @@ interface Pose {
 }
 
 const EYE = 1.62;
-const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const easeInOut = (t: number) => t * t * (3 - 2 * t);
 
 function detectQuality(): Quality {
   const coarse = window.matchMedia?.("(pointer: coarse)").matches;
@@ -97,15 +101,15 @@ function detectQuality(): Quality {
 }
 
 export class MarketEngine {
-  readonly container: HTMLElement;
+  private container: HTMLElement;
   readonly renderer: WebGLRenderer;
   readonly scene = new Scene();
   readonly camera: PerspectiveCamera;
   quality: Quality;
   private composer!: EffectComposer;
   private bloom!: UnrealBloomPass;
-  private gtao: GTAOPass | null = null;
-  private clock = new Clock();
+  private clock = new Timer();
+  private reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   private raf = 0;
   private disposed = false;
   events: EngineEvents;
@@ -119,6 +123,7 @@ export class MarketEngine {
   private dust: Points | null = null;
   private bazaar: PersianBuild | null = null;
   private crowd: Crowd | null = null;
+  private updateContacts?: () => void;
   private people: PeopleLibrary | null = null;
   private crowdSpots: StallSpot[] = [];
   private birds: Birds | null = null;
@@ -127,6 +132,9 @@ export class MarketEngine {
   private obstacles: Array<{ c: Vector3; r: number }> = [];
   private dpr = 1;
   private dprCap = 2;
+  // Two pooled lights approximate the line of bulbs over the nearest counter.
+  private counterLights = [-1, 1].map(() => new PointLight(0xffe6bf, 0, 3.4, 2));
+  private litStall = -1;
 
   // controls
   private pose: Pose = { pos: new Vector3(0, EYE, 6), yaw: 0, pitch: -0.05 };
@@ -139,7 +147,10 @@ export class MarketEngine {
   private pointer = new Vector2();
   private pinchDist = 0;
   private activePointers = new Map<number, Vector2>();
-  private flight: { from: Pose; to: Pose; t: number; dur: number; done?: () => void } | null = null;
+  private flight: { from: Pose; to: Pose; t: number; dur: number; path: ReturnType<typeof walkway>; walk: boolean } | null = null;
+  private ground = new Plane(new Vector3(0, 1, 0), 0);
+  private stepWeight = 0;
+  private lastDragTime = 0;
   private yawVel = 0;
   private pitchVel = 0;
   private inputEnabled = true;
@@ -150,7 +161,6 @@ export class MarketEngine {
   private raycaster = new Raycaster();
   private hovered: { type: string; productId?: number; stallIndex: number; obj: Object3D } | null = null;
   private hoverTimer = 0;
-  private hops = new Map<Object3D, number>();
 
   // perf
   private frameTimes: number[] = [];
@@ -164,9 +174,9 @@ export class MarketEngine {
     this.renderer.outputColorSpace = SRGBColorSpace;
     // Khronos PBR Neutral: the tone mapper made for product rendering — true produce colours, soft highlights
     this.renderer.toneMapping = NeutralToneMapping;
-    this.renderer.toneMappingExposure = 0.98;
+    this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = PCFSoftShadowMap;
+    this.renderer.shadowMap.type = PCFShadowMap;
     this.renderer.setClearColor(new Color("#d9b48e"));
     this.renderer.domElement.style.touchAction = "none";
     this.renderer.domElement.style.display = "block";
@@ -174,6 +184,8 @@ export class MarketEngine {
     this.renderer.domElement.style.height = "100%";
     container.appendChild(this.renderer.domElement);
     this.camera = new PerspectiveCamera(55, 1, 0.1, 2000);
+    this.clock.connect(document);
+    this.scene.add(...this.counterLights);
     this.applyQuality();
     this.bindInput();
     this.onResize();
@@ -182,19 +194,18 @@ export class MarketEngine {
 
   // ───────────────────────────── Quality & post ─────────────────────────────
 
-  private applyQuality() {
+  private applyQuality(resolutionLimit = Infinity) {
     const dprCap = this.quality === "high" ? 2 : this.quality === "medium" ? 1.5 : 1.25;
     this.dprCap = Math.min(window.devicePixelRatio || 1, dprCap);
-    this.dpr = this.dprCap;
+    this.dpr = Math.min(this.dprCap, resolutionLimit);
     this.renderer.setPixelRatio(this.dpr);
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     const dpr = this.renderer.getPixelRatio();
-    const rt = new WebGLRenderTarget(w * dpr, h * dpr, { type: HalfFloatType, samples: this.quality === "low" ? 0 : 4 });
-    this.composer?.dispose();
+    const rt = new WebGLRenderTarget(w * dpr, h * dpr, { type: HalfFloatType, samples: this.quality === "high" ? 4 : 0 });
+    this.disposePasses();
     this.composer = new EffectComposer(this.renderer, rt);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.gtao = null;
     if (this.quality === "high") {
       const g = new GTAOPass(this.scene, this.camera, w, h);
       g.output = GTAOPass.OUTPUT.Default;
@@ -202,15 +213,15 @@ export class MarketEngine {
       g.updateGtaoMaterial({ radius: 0.35, distanceExponent: 1.4, thickness: 1.5, scale: 1.1, samples: 12 });
       g.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 });
       this.composer.addPass(g);
-      this.gtao = g;
     }
     this.bloom = new UnrealBloomPass(new Vector2(w, h), 0.22, 0.12, 2.8);
+    this.bloom.enabled = this.quality !== "low";
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     // cinematic finish: gentle vignette + soft S-curve with warm highlights (no grain → no flicker)
     this.composer.addPass(
       new ShaderPass({
-        uniforms: { tDiffuse: { value: null }, uVignette: { value: 0.22 } },
+        uniforms: { tDiffuse: { value: null }, uVignette: { value: 0.12 } },
         vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
         fragmentShader: `uniform sampler2D tDiffuse; uniform float uVignette; varying vec2 vUv;
           void main(){
@@ -243,11 +254,10 @@ export class MarketEngine {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     this.camera.aspect = w / h;
-    this.camera.fov = w / h < 0.8 ? 68 : 55;
+    this.camera.fov = MathUtils.clamp(77 - 12 * w / h, 55, 72);
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
     this.composer?.setSize(w, h);
-    this.gtao?.setSize(w, h);
   };
 
   // ───────────────────────────── Build ─────────────────────────────
@@ -357,7 +367,7 @@ export class MarketEngine {
       return {
         front: new Vector3(0, 0, 0.9).applyMatrix4(m),
         normal: new Vector3(0, 0, 1).applyQuaternion(st.group.quaternion),
-        vendor: new Vector3(side * 2.08, 0, 0.62).applyMatrix4(m),
+        vendor: new Vector3(side * 2.08, 0, i % 2 ? 0.08 : 0.7).applyMatrix4(m),
         vendorYaw: st.group.rotation.y + yawLocal,
       };
     });
@@ -377,12 +387,14 @@ export class MarketEngine {
     } catch (e) {
       /* optional */
     }
+    if (this.disposed) return;
     progress(1, "ready");
 
     // intro: drone shot sweeping down to the entrance
     const start = this.entrancePose();
-    this.pose = { pos: new Vector3(0, 11, R * 1.6), yaw: 0, pitch: -0.45 };
-    this.flyTo(start, /[?&]market-nointro/.test(window.location.search) ? 0.01 : 3.2);
+    this.pose = { pos: new Vector3(-1.35, 4.6, R + 0.75), yaw: -0.14, pitch: -0.31 };
+    if (/[?&]market-nointro/.test(window.location.search)) this.pose = start;
+    else this.flyTo(start, 2.8);
     this.start();
     this.ready = true;
     this.events.onReady?.();
@@ -390,11 +402,11 @@ export class MarketEngine {
 
   private entrancePose(): Pose {
     const R = this.plazaRadius;
-    return { pos: new Vector3(0, EYE, R * 0.56), yaw: 0, pitch: -0.05 };
+    return { pos: new Vector3(0, EYE, Math.min(7, R * 0.68)), yaw: 0, pitch: -0.03 };
   }
 
   private buildDust() {
-    const n = this.quality === "low" ? 160 : 420;
+    const n = this.quality === "low" ? 70 : 180;
     const g = new BufferGeometry();
     const p = new Float32Array(n * 3);
     const R = this.plazaRadius;
@@ -407,10 +419,10 @@ export class MarketEngine {
     }
     g.setAttribute("position", new BufferAttribute(p, 3));
     const m = new PointsMaterial({
-      size: 0.035,
+      size: 0.016,
       map: glowTexture(),
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.32,
       depthWrite: false,
       blending: AdditiveBlending,
       color: new Color("#ffd9a0"),
@@ -436,35 +448,71 @@ export class MarketEngine {
     return { pos: pos.clone(), yaw: Math.atan2(-d.x, -d.z), pitch: Math.asin(MathUtils.clamp(d.y / d.length(), -1, 1)) };
   }
 
-  flyTo(to: Pose, dur = 1.3, done?: () => void) {
+  private flyTo(to: Pose, dur: number, walk = false) {
     const from = { pos: this.pose.pos.clone(), yaw: this.pose.yaw, pitch: this.pose.pitch };
     // shortest yaw path
     let dy = to.yaw - from.yaw;
     while (dy > Math.PI) dy -= Math.PI * 2;
     while (dy < -Math.PI) dy += Math.PI * 2;
-    this.flight = { from, to: { ...to, yaw: from.yaw + dy }, t: 0, dur, done };
+    const path = from.pos.y < 2 && !this.reduceMotion.matches
+      ? walkway(from.pos, to.pos, this.obstacles, this.crowd?.colliders() || [], this.plazaRadius - 1.25)
+      : null;
+    const length = path?.getLength() ?? from.pos.distanceTo(to.pos);
+    if (walk) dur = 0.35 + length / 1.7;
+    else dur = Math.max(dur, Math.min(3, length / 5));
+    this.flight = { from, to: { ...to, yaw: from.yaw + dy }, t: 0, dur, path, walk };
     this.vel.set(0, 0, 0);
     this.yawVel = this.pitchVel = 0;
+    this.setHover(null);
+    this.hoverTimer = 0;
+  }
+
+  courtyard() {
+    this.flyTo(this.entrancePose(), 1.6);
+    this.setCurrentStall(-1);
+  }
+
+  /** Tapping visible paving walks to that spot, keeping the visitor's gaze level. */
+  private walkToPointer() {
+    const dest = this.raycaster.ray.intersectPlane(this.ground, new Vector3());
+    if (!dest || this.pose.pos.y > 2 || dest.length() > this.plazaRadius - 1.25) return;
+    if (this.obstacles.some(({ c, r }) => dest.distanceTo(c) <= r + 0.35)) return;
+    if (this.crowd?.colliders().some(c => dest.distanceTo(c) < 0.6)) return;
+    dest.y = EYE;
+    this.flyTo({ pos: dest, yaw: this.pose.yaw, pitch: Math.max(-0.15, this.pose.pitch) }, 0, true);
+    if (!this.firstMoveSent) this.notifyFirstMove();
+    this.setCurrentStall(-1);
   }
 
   focusStall(index: number, dur = 1.4) {
     const s = this.stalls[index];
     if (!s) return;
-    const pos = s.view.position.clone().applyMatrix4(s.group.matrixWorld);
-    const target = s.view.target.clone().applyMatrix4(s.group.matrixWorld);
+    const pos = s.view.position.clone();
+    // Fit the near edge of the counter and leave room for the vendor on wider screens.
+    const halfWidth = Math.tan(MathUtils.degToRad(this.camera.fov / 2)) * this.camera.aspect;
+    const side = index % 2 ? -1 : 1;
+    pos.z = MathUtils.clamp(0.82 + 2.18 / halfWidth, 2.85, 4.85);
+    pos.x = side * 0.3 * MathUtils.smoothstep(halfWidth, 0.45, 0.59);
+    const target = s.view.target.clone();
+    target.x = pos.x;
+    target.y = 1.17;
+    target.applyMatrix4(s.group.matrixWorld);
+    pos.applyMatrix4(s.group.matrixWorld);
+    const normal = new Vector3(0, 0, 1).applyQuaternion(s.group.quaternion);
+    while (this.obstacles.some(({ c, r }) => Math.hypot(pos.x - c.x, pos.z - c.z) < r + 0.44)
+      && pos.distanceTo(s.group.position) > 2.65) pos.addScaledVector(normal, -0.1);
     this.flyTo(this.poseLookingAt(pos, target), dur);
     this.setCurrentStall(index);
   }
 
-  focusProduct(productId: number, stallIndex?: number, dur = 1.1) {
-    const found = this.findCrate(productId, stallIndex);
+  focusProduct(productId: number, stallIndex?: number, slot?: number) {
+    const found = this.findCrate(productId, stallIndex, slot);
     if (!found) return;
     const { stall, crate } = found;
     const center = crate.hit.getWorldPosition(new Vector3());
-    const forward = new Vector3(0, 0, 1).applyQuaternion(stall.group.quaternion);
-    const pos = center.clone().addScaledVector(forward, 1.05).add(new Vector3(0, 0.55, 0));
-    pos.y = Math.max(pos.y, 1.25);
-    this.flyTo(this.poseLookingAt(pos, center), dur);
+    const pos = stall.group.worldToLocal(center.clone());
+    pos.set(pos.x * 0.65, 1.54, 1.76).applyMatrix4(stall.group.matrixWorld);
+    this.flyTo(this.poseLookingAt(pos, center), 0.82);
     this.setCurrentStall(this.stalls.indexOf(stall));
   }
 
@@ -472,18 +520,13 @@ export class MarketEngine {
     if (this.currentStall >= 0) this.focusStall(this.currentStall, 0.9);
   }
 
-  private findCrate(productId: number, stallIndex?: number) {
+  private findCrate(productId: number, stallIndex?: number, slot?: number) {
     const list = stallIndex != null && this.stalls[stallIndex] ? [this.stalls[stallIndex]] : this.stalls;
     for (const stall of list) {
-      const crate = stall.crates.find((c) => c.product.id === productId);
+      const crate = stall.crates.find((c) => c.product.id === productId && (slot == null || c.slot === slot));
       if (crate) return { stall, crate };
     }
     return null;
-  }
-
-  /** Little bounce of a product pile (e.g. after adding it to the basket). */
-  hop(productId: number) {
-    this.stalls.forEach((s) => s.crates.forEach((c) => c.product.id === productId && this.hops.set(c.pile, 0)));
   }
 
   /** Start the soundscape (needs a user gesture). */
@@ -501,14 +544,18 @@ export class MarketEngine {
   setInputEnabled(v: boolean) {
     this.inputEnabled = v;
     if (!v) {
-      this.keys.clear();
-      this.move.set(0, 0);
+      this.onBlur();
       this.setHover(null);
     }
   }
 
   /** Virtual joystick input (x: strafe, y: forward) in -1..1. */
   setMove(x: number, y: number) {
+    if (!this.inputEnabled || this.paused) return;
+    if (x || y) {
+      this.startSound();
+      this.flight = null;
+    }
     this.move.set(x, y);
     if ((x || y) && !this.firstMoveSent) this.notifyFirstMove();
   }
@@ -541,7 +588,7 @@ export class MarketEngine {
 
   private onPointerDown = (e: PointerEvent) => {
     this.startSound();
-    if (!this.inputEnabled) return;
+    if (!this.inputEnabled || e.button !== 0) return;
     this.renderer.domElement.setPointerCapture?.(e.pointerId);
     this.activePointers.set(e.pointerId, new Vector2(e.clientX, e.clientY));
     if (this.activePointers.size === 2) {
@@ -549,7 +596,9 @@ export class MarketEngine {
       this.pinchDist = a.distanceTo(b);
     }
     this.dragging = true;
-    this.dragMoved = 0;
+    this.dragMoved = this.activePointers.size === 1 ? 0 : 7;
+    this.yawVel = this.pitchVel = 0;
+    this.lastDragTime = e.timeStamp;
     this.lastPointer.set(e.clientX, e.clientY);
   };
 
@@ -575,8 +624,10 @@ export class MarketEngine {
       if (this.dragMoved > 5) {
         this.flight = null;
         const k = e.pointerType === "touch" ? 0.0055 : 0.0038;
-        this.yawVel = dx * k;
-        this.pitchVel = dy * k * 0.8;
+        const interval = Math.max(8, e.timeStamp - this.lastDragTime);
+        this.lastDragTime = e.timeStamp;
+        this.yawVel = MathUtils.clamp(dx * k * 340 / interval, -1.5, 1.5);
+        this.pitchVel = MathUtils.clamp(dy * k * 260 / interval, -0.75, 0.75);
         this.pose.yaw += dx * k;
         this.pose.pitch = MathUtils.clamp(this.pose.pitch + dy * k * 0.8, -0.75, 0.55);
         if (!this.firstMoveSent) this.notifyFirstMove();
@@ -591,12 +642,15 @@ export class MarketEngine {
     this.activePointers.delete(e.pointerId);
     if (!this.dragging) return;
     this.dragging = this.activePointers.size > 0;
+    if (this.dragging) this.lastPointer.copy(this.activePointers.values().next().value!);
+    if (e.timeStamp - this.lastDragTime > 65 || this.reduceMotion.matches) this.yawVel = this.pitchVel = 0;
     this.renderer.domElement.style.cursor = "";
     if (!this.inputEnabled) return;
-    if (this.dragMoved <= 6 && this.activePointers.size === 0) {
+    if (e.type !== "pointercancel" && this.dragMoved <= 5 && !this.dragging) {
       this.setPointer(e);
       const hit = this.pick();
       if (hit) this.activate(hit);
+      else this.walkToPointer();
     }
   };
 
@@ -605,29 +659,41 @@ export class MarketEngine {
   };
 
   private onWheel = (e: WheelEvent) => {
-    if (!this.inputEnabled) return;
+    if (!this.inputEnabled || e.ctrlKey) return;
     e.preventDefault();
     this.flight = null;
-    this.vel.addScaledVector(this.lookDirFlat(), -e.deltaY * 0.006);
+    this.vel.addScaledVector(this.forwardFlat(), -e.deltaY * 0.006);
     if (!this.firstMoveSent) this.notifyFirstMove();
   };
 
   private onKeyDown = (e: KeyboardEvent) => {
-    this.startSound();
-    if (!this.inputEnabled) return;
+    if (this.paused || !this.inputEnabled || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
     const t = e.target as HTMLElement;
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-    const k = e.key.toLowerCase();
+    const k = this.keyName(e);
     if (["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright", "shift", "q", "e"].includes(k)) {
       this.keys.add(k);
+      if (k === "shift") return;
+      this.startSound();
       this.flight = null;
       if (k.startsWith("arrow")) e.preventDefault();
       if (!this.firstMoveSent) this.notifyFirstMove();
     }
   };
 
-  private onKeyUp = (e: KeyboardEvent) => this.keys.delete(e.key.toLowerCase());
-  private onBlur = () => this.keys.clear();
+  // Physical movement keys work with a Persian keyboard layout too.
+  private keyName(e: KeyboardEvent) {
+    return /^Key[WASDQE]$/.test(e.code) ? e.code[3].toLowerCase() : e.key.toLowerCase();
+  }
+  private onKeyUp = (e: KeyboardEvent) => this.keys.delete(this.keyName(e));
+  private onBlur = () => {
+    this.keys.clear();
+    this.move.set(0, 0);
+    this.vel.set(0, 0, 0);
+    this.yawVel = this.pitchVel = 0;
+    this.dragging = false;
+    this.activePointers.clear();
+  };
 
   private setPointer(e: { clientX: number; clientY: number }) {
     const r = this.renderer.domElement.getBoundingClientRect();
@@ -649,11 +715,11 @@ export class MarketEngine {
 
   private activate(hit: any) {
     if (hit.type === "product") {
-      this.focusProduct(hit.productId, hit.stallIndex);
-      this.hop(hit.productId);
+      this.focusProduct(hit.productId, hit.stallIndex, hit.slot);
       this.events.onSelect?.(hit.productId, hit.stallIndex);
     } else if (hit.type === "stall") {
       this.focusStall(hit.stallIndex);
+      this.events.onBrowse?.(hit.stallIndex);
     } else if (hit.type === "more") {
       this.events.onMore?.(hit.stallIndex);
     } else if (hit.type === "figure") {
@@ -680,28 +746,22 @@ export class MarketEngine {
     const crate = stall?.crates.find((c) => c.hit === h.obj);
     if (!crate) return;
     const m = crate.tag.mesh.material as MeshStandardMaterial;
-    m.emissive = new Color(on ? "#ffffff" : "#000000");
-    m.emissiveMap = on ? m.map : null;
     m.emissiveIntensity = on ? 0.35 : 0;
-    m.needsUpdate = true;
-    crate.pile.userData.lift = on ? 1 : 0;
   }
 
   private forwardFlat() {
     return new Vector3(-Math.sin(this.pose.yaw), 0, -Math.cos(this.pose.yaw));
   }
 
-  private lookDirFlat() {
-    return this.forwardFlat();
-  }
-
   // ───────────────────────────── Loop ─────────────────────────────
 
   /** Re-attach the canvas to a new container (the page was re-mounted) and resume. */
   attach(container: HTMLElement, events: EngineEvents) {
-    (this as any).container = container;
+    this.container = container;
     this.events = events;
     container.appendChild(this.renderer.domElement);
+    this.setInputEnabled(true);
+    this.events.onStallFocus?.(this.currentStall);
     this.onResize();
     this.resume();
   }
@@ -710,8 +770,7 @@ export class MarketEngine {
     this.ambience.suspend();
     this.paused = true;
     cancelAnimationFrame(this.raf);
-    this.keys.clear();
-    this.move.set(0, 0);
+    this.onBlur();
   }
 
   resume() {
@@ -719,7 +778,7 @@ export class MarketEngine {
     this.paused = false;
     this.ambience.resume();
     if (this.ready) {
-      this.clock.getDelta();
+      this.clock.reset();
       this.loopFn?.();
     }
   }
@@ -731,38 +790,48 @@ export class MarketEngine {
   private loopFn: (() => void) | null = null;
 
   private start() {
-    this.clock.start();
+    this.clock.reset();
+    let lastPaint = 0;
     const loop = () => {
       if (this.disposed || this.paused) return;
       this.raf = requestAnimationFrame(loop);
-      const dt = Math.min(this.clock.getDelta(), 0.05);
+      // Give the product turntable priority over the market behind the panel.
+      const covered = !this.inputEnabled && !this.flight;
+      const now = performance.now();
+      if (covered && now - lastPaint < 64) return;
+      lastPaint = now;
+      const dt = Math.min(this.clock.update().getDelta(), 0.08);
       this.update(dt);
       this.composer.render(dt);
-      this.trackPerf(dt);
+      if (!covered) this.trackPerf(dt);
     };
     this.loopFn = loop;
     if (!this.paused) loop();
   }
 
   private update(dt: number) {
-    const t = this.clock.elapsedTime;
+    const t = this.clock.getElapsed();
+    const reduced = this.reduceMotion.matches;
+    const oldX = this.pose.pos.x, oldZ = this.pose.pos.z;
+    const walking = this.flight ? this.flight.walk && !reduced : this.inputEnabled;
     // flight
     if (this.flight) {
       const f = this.flight;
-      f.t += dt / f.dur;
+      f.t = reduced ? 1 : Math.min(1, f.t + dt / f.dur);
       const k = easeInOut(Math.min(1, f.t));
-      this.pose.pos.lerpVectors(f.from.pos, f.to.pos, k);
+      if (f.path) f.path.getPoint(k, this.pose.pos);
+      else this.pose.pos.lerpVectors(f.from.pos, f.to.pos, k);
       this.pose.yaw = MathUtils.lerp(f.from.yaw, f.to.yaw, k);
       this.pose.pitch = MathUtils.lerp(f.from.pitch, f.to.pitch, k);
       if (f.t >= 1) {
         this.flight = null;
-        f.done?.();
+        if (f.walk) this.updateNearestStall();
       }
     } else {
       // walking
       const fwd = this.forwardFlat();
       const right = new Vector3(-fwd.z, 0, fwd.x);
-      const run = this.keys.has("shift") ? 1.8 : 1;
+      const maxV = this.keys.has("shift") ? 3.4 : 1.78;
       const accel = new Vector3();
       if (this.keys.has("w") || this.keys.has("arrowup")) accel.add(fwd);
       if (this.keys.has("s") || this.keys.has("arrowdown")) accel.sub(fwd);
@@ -771,21 +840,30 @@ export class MarketEngine {
       if (this.keys.has("arrowleft") || this.keys.has("q")) this.pose.yaw += dt * 1.6;
       if (this.keys.has("arrowright") || this.keys.has("e")) this.pose.yaw -= dt * 1.6;
       if (this.move.lengthSq() > 0.0001) accel.addScaledVector(fwd, this.move.y).addScaledVector(right, this.move.x);
-      if (accel.lengthSq() > 0) accel.normalize().multiplyScalar(22 * run);
-      this.vel.addScaledVector(accel, dt);
-      const maxV = 3.2 * run;
-      if (this.vel.length() > maxV) this.vel.setLength(maxV);
-      this.vel.multiplyScalar(Math.pow(0.0025, dt));
+      // Keep analog input proportional. Exponential smoothing gives the same pace at any frame rate.
+      accel.clampLength(0, 1).multiplyScalar(maxV);
+      this.vel.lerp(accel, 1 - Math.exp(-8 * dt)).clampLength(0, maxV);
       this.pose.pos.addScaledVector(this.vel, dt);
       // look inertia
       if (!this.dragging) {
-        this.pose.yaw += this.yawVel;
-        this.pose.pitch = MathUtils.clamp(this.pose.pitch + this.pitchVel, -0.75, 0.55);
-        this.yawVel *= Math.pow(0.002, dt);
-        this.pitchVel *= Math.pow(0.002, dt);
+        const decay = Math.exp(-10 * dt);
+        this.pose.yaw += this.yawVel * (1 - decay) / 10;
+        this.pose.pitch = MathUtils.clamp(this.pose.pitch + this.pitchVel * (1 - decay) / 10, -0.75, 0.55);
+        this.yawVel *= decay;
+        this.pitchVel *= decay;
       }
-      // collisions: stay inside the ring of stalls and outside the pole base
+      // Resolve the hard boundaries last so passers-by cannot push us into the fountain.
       const p = this.pose.pos;
+      if (this.crowd) {
+        for (const c of this.crowd.colliders()) {
+          const dx = p.x - c.x, dz = p.z - c.z;
+          const d = Math.hypot(dx, dz);
+          if (d < 0.55 && d > 0.0001) {
+            p.x = c.x + (dx / d) * 0.55;
+            p.z = c.z + (dz / d) * 0.55;
+          }
+        }
+      }
       const r = Math.hypot(p.x, p.z);
       const maxR = this.plazaRadius - 1.25;
       if (r > maxR) {
@@ -801,28 +879,23 @@ export class MarketEngine {
           p.z = ob.c.z + (dz / d) * min;
         }
       }
-      if (this.crowd) {
-        for (const c of this.crowd.colliders()) {
-          const dx = p.x - c.x, dz = p.z - c.z;
-          const d = Math.hypot(dx, dz);
-          if (d < 0.55 && d > 0.0001) {
-            p.x = c.x + (dx / d) * 0.55;
-            p.z = c.z + (dz / d) * 0.55;
-          }
-        }
-      }
-      // gentle head bob while walking
-      const speed = this.vel.length();
-      p.y = MathUtils.lerp(p.y, EYE + Math.sin(t * 9) * 0.012 * Math.min(1, speed / 2), 0.2);
-      if (speed > 0.2) this.updateNearestStall();
+      p.y = MathUtils.damp(p.y, EYE, 9, dt);
+      if (this.vel.lengthSq() > 0.04) this.updateNearestStall();
     }
     // apply pose
+    const walked = walking ? Math.hypot(this.pose.pos.x - oldX, this.pose.pos.z - oldZ) : 0;
+    const phase = this.ambience.update(this.pose.pos.x, this.pose.pos.z, this.pose.yaw, walked, dt);
+    this.stepWeight = reduced ? 0 : MathUtils.damp(this.stepWeight, Math.min(1, walked / Math.max(dt * 1.6, 0.001)), 9, dt);
+    const sway = Math.sin(phase) * 0.014 * this.stepWeight;
     const cp = Math.cos(this.pose.pitch);
     this.camera.position.copy(this.pose.pos);
+    this.camera.position.x += Math.cos(this.pose.yaw) * sway;
+    this.camera.position.z -= Math.sin(this.pose.yaw) * sway;
+    this.camera.position.y -= Math.cos(phase * 2) * 0.012 * this.stepWeight;
     this.camera.lookAt(
-      this.pose.pos.x - Math.sin(this.pose.yaw) * cp,
-      this.pose.pos.y + Math.sin(this.pose.pitch),
-      this.pose.pos.z - Math.cos(this.pose.yaw) * cp,
+      this.camera.position.x - Math.sin(this.pose.yaw) * cp,
+      this.camera.position.y + Math.sin(this.pose.pitch),
+      this.camera.position.z - Math.cos(this.pose.yaw) * cp,
     );
 
     // hover picking (throttled)
@@ -831,23 +904,8 @@ export class MarketEngine {
       this.setHover(this.pick());
     }
 
-    // pile lift / hop animations
-    this.stalls.forEach((s) =>
-      s.crates.forEach((c) => {
-        const target = c.pile.userData.lift ? 0.018 : 0;
-        let y = MathUtils.lerp(c.pile.position.y, target, Math.min(1, dt * 10));
-        const hop = this.hops.get(c.pile);
-        if (hop != null) {
-          const ht = hop + dt;
-          if (ht > 0.7) this.hops.delete(c.pile);
-          else {
-            this.hops.set(c.pile, ht);
-            y += Math.sin((ht / 0.7) * Math.PI) * 0.05 * (1 - ht / 0.7);
-          }
-        }
-        c.pile.position.y = y;
-      }),
-    );
+    if (!reduced) for (const stall of this.stalls) stall.updateCloth(t);
+    this.lightCounter(dt);
 
     // dust drift
     if (this.dust) {
@@ -856,9 +914,26 @@ export class MarketEngine {
     }
     this.env?.update(t);
     this.bazaar?.update(t);
-    this.crowd?.update(dt, this.camera.position);
+    this.crowd?.update(dt, this.camera.position, this.currentStall);
+    this.updateContacts?.();
     this.birds?.update(t, dt);
-    if (this.ambience.started) this.ambience.update(Math.hypot(this.camera.position.x, this.camera.position.z));
+  }
+
+  private lightCounter(dt: number) {
+    let nearest = -1, distance = 5.2;
+    for (let i = 0; i < this.stalls.length; i++) {
+      const p = this.stalls[i].group.position;
+      const d = Math.hypot(p.x - this.pose.pos.x, p.z - this.pose.pos.z);
+      if (d < distance) { nearest = i; distance = d; }
+    }
+    if (this.litStall !== nearest && this.counterLights[0].intensity < 0.04) {
+      this.litStall = nearest;
+      if (nearest >= 0) this.counterLights.forEach((light, i) => {
+        light.position.set(i ? 0.86 : -0.86, 2.04, 0.96).applyMatrix4(this.stalls[nearest].group.matrixWorld);
+      });
+    }
+    const target = nearest === this.litStall ? 2.1 * (1 - MathUtils.smoothstep(distance, 3.5, 5.2)) : 0;
+    for (const light of this.counterLights) light.intensity = MathUtils.damp(light.intensity, target, 12, dt);
   }
 
   /** Vendors, shoppers and chatting locals: motion-capture people, or procedural ones as a fallback. */
@@ -872,10 +947,18 @@ export class MarketEngine {
     const V_OUT: Outfit[] = ["man-qaba", "man-vest", "elder", "woman-scarf", "man-vest", "woman-qashqai"];
     const S_OUT: Outfit[] = ["woman-qashqai", "man-qaba", "woman-scarf", "man-vest", "elder", "woman-scarf", "man-qaba", "woman-qashqai"];
     // historical figures: Khayyam on the rim of the pool facing the entrance, the physicians by their stalls
-    const figs = FIGURES.filter((f) => !lib || lib.avatars.has(f.avatar));
+    let remaining = this.stalls.length;
+    const figs = FIGURES.filter((f) => !lib || lib.avatars.has(f.avatar))
+      .filter((f) => f.spot === "pool" || remaining-- > 0);
     const used = new Set<number>();
     const figureSpots = figs.map((f, k) => {
-      if (f.spot === "pool") return { id: f.id, pos: new Vector3(0, 0, 2.02), yaw: 0, seated: !!(f.seated && lib) };
+      if (f.spot === "pool") {
+        // Midpoint of a flat of the octagonal coping, clear of the pots on its corners.
+        const yaw = 3 * Math.PI / 8;
+        const seated = !!(f.seated && lib);
+        const r = seated ? 1.57 : 2.08;
+        return { id: f.id, pos: new Vector3(Math.sin(yaw) * r, 0, Math.cos(yaw) * r), yaw, seated };
+      }
       const rx = f.spot as RegExp;
       const free = (i: number) => i >= 0 && !used.has(i);
       let si = this.stalls.findIndex((s, i) => free(i) && rx.test(s.data.title));
@@ -885,7 +968,7 @@ export class MarketEngine {
       used.add(si);
       const st = this.stalls[si];
       const side = si % 2 ? 1 : -1; // the side away from the vendor
-      const pos = new Vector3(side * 1.05, 0, 0.9 + 1.25).applyMatrix4(st.group.matrixWorld);
+      const pos = new Vector3(side * 1.28, 0, 0.9 + 1.25).applyMatrix4(st.group.matrixWorld);
       pos.y = 0;
       const toCentre = Math.atan2(-pos.x, -pos.z);
       const toStall = st.group.rotation.y + Math.PI;
@@ -908,7 +991,7 @@ export class MarketEngine {
         const any = [...lib.avatars.keys()];
         const id = list.length ? list[i % list.length] : any[i % any.length];
         // ordinary people wear their own (artist-made, fully skinned) clothes: realistic and light
-        return new Person(lib, id);
+        return new Person(lib, id, { groceryBag: kind === "walker" && (i === 0 || i === 3) });
       }
       const outfit = kind === "vendor" ? V_OUT[i % V_OUT.length] : S_OUT[(i + (kind === "chatter" ? 3 : 0)) % S_OUT.length];
       return new Character({ outfit, seed: (kind === "vendor" ? 100 : kind === "walker" ? 300 : 900) + i * 7 });
@@ -926,6 +1009,7 @@ export class MarketEngine {
       figures: figureSpots,
     });
     this.scene.add(this.crowd.group);
+    this.updateContacts = contactShadows(this.scene, this.crowd.all());
     // invisible click targets around the historical figures
     const hitMat = new FigureHitMaterial({ colorWrite: false, depthWrite: false, transparent: true, opacity: 0 });
     for (const f of this.crowd.figureRoots()) {
@@ -978,10 +1062,12 @@ export class MarketEngine {
 
   /** Make a historical figure turn to the visitor and speak for a while. */
   figureSpeak(id: string, seconds: number) {
+    this.ambience.setNarrating(seconds > 0);
     this.crowd?.speak(id, seconds);
   }
 
   figureHush(id: string) {
+    this.ambience.setNarrating(false);
     this.crowd?.hush(id);
   }
 
@@ -1000,7 +1086,7 @@ export class MarketEngine {
         best = i;
       }
     });
-    if (best >= 0 && bestScore > 0) this.setCurrentStall(best);
+    this.setCurrentStall(bestScore > 0.65 ? best : -1);
   }
 
   /**
@@ -1033,7 +1119,7 @@ export class MarketEngine {
       if (this.dpr > floor + 0.01) this.setDpr(Math.max(floor, this.dpr - 0.2));
       else if (!this.qualityLocked && this.quality !== "low") {
         this.quality = this.quality === "high" ? "medium" : "low";
-        this.applyQuality();
+        this.applyQuality(this.dpr);
       }
     } else if (fps > 57) {
       this.perfGood++;
@@ -1054,7 +1140,13 @@ export class MarketEngine {
 
   // ───────────────────────────── Teardown ─────────────────────────────
 
+  private disposePasses() {
+    this.composer?.passes.forEach(pass => pass.dispose());
+    this.composer?.dispose();
+  }
+
   dispose() {
+    if (this.disposed) return;
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     window.removeEventListener("resize", this.onResize);
@@ -1069,6 +1161,7 @@ export class MarketEngine {
     el.removeEventListener("pointerleave", this.onPointerLeave);
     el.removeEventListener("wheel", this.onWheel);
     this.env?.envDispose();
+    this.bazaar?.dispose();
     this.crowd?.dispose();
     this.people?.dispose();
     disposeScans();
@@ -1077,7 +1170,8 @@ export class MarketEngine {
     disposeProduceModels();
     disposeProduceMaterials();
     disposeTextureCache();
-    this.composer?.dispose();
+    this.disposePasses();
+    this.clock.dispose();
     this.renderer.dispose();
     el.remove();
   }

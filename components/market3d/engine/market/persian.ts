@@ -44,6 +44,7 @@ import { buildFountain } from "./fountain";
 import { bazaarTiles, tileMaterial } from "./tilework";
 import { archPoints } from "./arch";
 import { buildPortal } from "./portal";
+import { addGallery } from "./gallery";
 
 // ───────────────────────────── palettes ─────────────────────────────
 const TURQ = "#1a9aa6";
@@ -524,6 +525,7 @@ function bayRelief(d: BayDims) {
 
 export interface PersianBuild {
   group: Group;
+  dispose: () => void;
   obstacles: Array<{ c: Vector3; r: number }>;
   update: (t: number) => void;
 }
@@ -562,6 +564,10 @@ export function buildPersianBazaar(o: PersianOptions): PersianBuild {
   const circumference = Math.PI * 2 * ringR;
   const count = Math.floor(circumference / BAY.W);
   const step = (Math.PI * 2) / count;
+  // The straight sides of a circumscribed polygon are longer than the arc's chord.
+  // Fit each layer to its own radius to close the daylight gaps between bays.
+  const widthAt = (offset: number) => 2 * (ringR + offset) * Math.tan(step / 2);
+  const bayScale = new Vector3(widthAt(0) / BAY.W, 1, 1);
   const portalHalf = 0.42; // radians kept free for the portal at +Z
   const mats: Matrix4[] = [];
   const q = new Quaternion();
@@ -573,7 +579,7 @@ export function buildPersianBazaar(o: PersianOptions): PersianBuild {
     if (dz < portalHalf) continue;
     const pos = new Vector3(Math.sin(a) * ringR, 0, -Math.cos(a) * ringR);
     q.setFromAxisAngle(up, -a);
-    mats.push(new Matrix4().compose(pos, q, new Vector3(1, 1, 1)));
+    mats.push(new Matrix4().compose(pos, q, bayScale));
     placements.push({ a, pos });
   }
   const bays = new InstancedMesh(bayGeo, [facade, sideMat] as any, mats.length);
@@ -581,6 +587,7 @@ export function buildPersianBazaar(o: PersianOptions): PersianBuild {
   bays.castShadow = shadows;
   bays.receiveShadow = true;
   group.add(bays);
+  addGallery(group, mats, BAY.upper.y0, shadows);
   // haft-rang tilework in real relief, instanced across every bay
   const tiles = bazaarTiles(o.quality);
   const relief = bayRelief(BAY);
@@ -609,11 +616,11 @@ export function buildPersianBazaar(o: PersianOptions): PersianBuild {
     o3.position.copy(pos);
     o3.rotation.y = -a;
     o3.updateMatrix();
-    const back = new BoxGeometry(BAY.W, BAY.H, 0.2);
+    const back = new BoxGeometry(widthAt(1.7), BAY.H, 0.2);
     back.translate(0, BAY.H / 2, -1.6);
     back.applyMatrix4(o3.matrix);
     backParts.push(back);
-    const roof = new BoxGeometry(BAY.W + 0.02, 0.3, 2.2);
+    const roof = new BoxGeometry(widthAt(2.1), 0.3, 2.2);
     roof.translate(0, BAY.H + 0.15, -1.0);
     roof.applyMatrix4(o3.matrix);
     roofParts.push(roof);
@@ -718,7 +725,7 @@ export function buildPersianBazaar(o: PersianOptions): PersianBuild {
     };
     const darkMat = new MeshStandardMaterial({ color: "#1b1410", roughness: 1 });
     const spots: Array<[number, number, number]> = [
-      [0, ringR + 5.5, 11.5],
+      [-0.59, ringR + 6.6, 9.3],
       [2.05, ringR + 4.5, 10],
       [-2.2, ringR + 5, 12.5],
     ];
@@ -727,7 +734,7 @@ export function buildPersianBazaar(o: PersianOptions): PersianBuild {
       const g2 = new Group();
       g2.add(new Mesh(t.solid, plasterMat), new Mesh(t.dark, darkMat));
       g2.position.set(Math.sin(ang) * rr, 0, -Math.cos(ang) * rr);
-      g2.rotation.y = -ang;
+      g2.rotation.y = -ang + 0.24;
       g2.traverse((c: any) => c.isMesh && ((c.castShadow = false), (c.receiveShadow = true)));
       group.add(g2);
     }
@@ -750,7 +757,7 @@ export function buildPersianBazaar(o: PersianOptions): PersianBuild {
 
   // ── Cypress trees (sarv) flanking the pool and the portal
   const cypressSpots: Array<[number, number]> = [
-    [3.4, -3.4], [-3.4, -3.4],
+    [2.28, -3.38], [-2.28, -3.38],
     [5.2, R * 0.82], [-5.2, R * 0.82],
   ];
   const cypresses = buildCypresses(cypressSpots, shadows);
@@ -786,7 +793,7 @@ export function buildPersianBazaar(o: PersianOptions): PersianBuild {
     glow.emissiveIntensity = 4 + Math.sin(t * 1.7) * 0.12 + Math.sin(t * 4.3) * 0.05; // soft candle breathing, no strobing
   };
   void a2;
-  return { group, obstacles, update };
+  return { group, obstacles, update, dispose: fountain.dispose };
 }
 
 function a2(a: number) {

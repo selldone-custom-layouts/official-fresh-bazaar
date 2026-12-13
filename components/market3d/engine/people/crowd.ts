@@ -24,6 +24,7 @@ export interface Body {
   readonly height?: number;
   act(kind: Act, maxDur?: number): number;
   busy(): boolean;
+  stopTalking?(): void;
   update(dt: number, cam?: Vector3): void;
   dispose(): void;
 }
@@ -79,15 +80,20 @@ interface Walker extends Agent {
   glanceT: number;
   glanceCool: number;
   stuck: number;
+  lastPos: Vector3;
+  desired: Vector3;
+  beside: Vector3;
+  askAt: number;
+  asideUntil: number;
 }
 
 interface Vendor extends Agent {
-  spot: StallSpot;
   baseYaw: number;
   greetCool: number;
   actTimer: number;
-  near: boolean;
-  focus: Vector3 | null;
+  nearTime: number;
+  look: Vector3;
+  exchange: { customer: Walker; replyAt: number; end: number; answering: boolean } | null;
 }
 
 interface FigureAgent extends Agent {
@@ -99,13 +105,17 @@ interface FigureAgent extends Agent {
 
 interface Chatter extends Agent {
   partner: Chatter | null;
-  speaking: boolean;
   turnTimer: number;
   baseYaw: number;
+  look: Vector3;
+  glanceUntil: number;
+  nextGlance: number;
 }
 
 const tmp = new Vector3();
 const tmp2 = new Vector3();
+const right = new Vector3();
+const counterX = [-1.12, -0.38, 0.38, 1.12];
 
 function wrap(a: number) {
   while (a > Math.PI) a -= Math.PI * 2;
@@ -119,18 +129,24 @@ export class Crowd {
   private walkers: Walker[] = [];
   private chatters: Chatter[] = [];
   private figures: FigureAgent[] = [];
+  private readonly agents: Agent[];
+  private readonly positions: Vector3[];
   private time = 0;
   private rng = new Rng(77);
   private o: CrowdOptions;
   private poolR = 2;
   private maxR: number;
+  private watchedStall = -1;
+  private approachingUntil = 0;
+  private reservedStall = -1;
   private player = { pos: new Vector3(), vel: new Vector3(), prev: new Vector3(), init: false };
   private slots: Array<Set<number>>;
 
   constructor(o: CrowdOptions) {
     this.o = o;
     const rng = this.rng;
-    this.maxR = o.plazaRadius - 1.4;
+    // Leave room to pass behind a scholar while staying clear of the counter.
+    this.maxR = o.plazaRadius - 1.36;
     const pool = o.obstacles.find((ob) => ob.c.lengthSq() < 0.01);
     if (pool) this.poolR = pool.r;
     this.slots = o.stalls.map(() => new Set<number>());
@@ -143,7 +159,7 @@ export class Crowd {
       this.group.add(b.root);
       this.vendors.push({
         b, pos: b.root.position, heading: s.vendorYaw, angVel: 0, speed: 0, vel: new Vector3(), radius: 0.32, head: (b.height ?? 1.75) - 0.12,
-        spot: s, baseYaw: s.vendorYaw, greetCool: 0, actTimer: rng.range(3, 10), near: false, focus: null,
+        baseYaw: s.vendorYaw, greetCool: 0, actTimer: rng.range(3, 10), nearTime: 0, look: new Vector3(), exchange: null,
       });
     });
 
@@ -153,7 +169,9 @@ export class Crowd {
       b.root.position.copy(f.pos);
       b.root.rotation.y = f.yaw;
       this.group.add(b.root);
-      this.figures.push({ b, pos: b.root.position, heading: f.yaw, angVel: 0, speed: 0, vel: new Vector3(), radius: f.seated ? 0.45 : 0.34, head: f.seated ? 1.25 : 1.68, id: f.id, baseYaw: f.yaw, seated: f.seated, speakUntil: 0 });
+      // Include a seated person's knees and shoes in the collider.
+      const pos = f.seated ? f.pos.clone().addScaledVector(this.fwd(f.yaw), 0.28) : b.root.position;
+      this.figures.push({ b, pos, heading: f.yaw, angVel: 0, speed: 0, vel: new Vector3(), radius: f.seated ? 0.45 : 0.34, head: f.seated ? 1.37 : 1.68, id: f.id, baseYaw: f.yaw, seated: f.seated, speakUntil: 0 });
     });
 
     // shoppers — a calm, believable number of people
@@ -172,6 +190,7 @@ export class Crowd {
         state: "linger", path: [], goalYaw: null, stall: -1, slot: -1, timer: rng.range(0.2, 3), maxSpeed: rng.range(0.95, 1.22),
         lane: rng.range(-0.5, 0.5), leader: null, followers: [], side: 1, nextLook: 0, look: new Vector3(), talked: false,
         glanceT: 0, glanceCool: rng.range(1, 6), stuck: 0,
+        lastPos: new Vector3(), desired: new Vector3(), beside: new Vector3(), askAt: Infinity, asideUntil: 0,
       };
       w.look.copy(w.pos).add(new Vector3(Math.sin(heading), 1.4, Math.cos(heading)));
       this.walkers.push(w);
@@ -197,11 +216,22 @@ export class Crowd {
         const B = this.makeChatter(k++, pb, pa);
         A.partner = B;
         B.partner = A;
-        A.speaking = true;
         A.turnTimer = rng.range(1, 4);
-        B.turnTimer = 999;
       }
     }
+    this.agents = [...this.walkers, ...this.vendors, ...this.chatters, ...this.figures];
+    this.positions = this.agents.map((a) => a.pos);
+    // Start with a customer already inspecting a crate, not everyone
+    // simultaneously leaving an idle pose as soon as the scene opens.
+    const first = this.walkers[2];
+    if (o.stalls.length && this.visitStall(first)) {
+      first.pos.copy(first.path[first.path.length - 1]);
+      first.heading = first.b.root.rotation.y = first.goalYaw!;
+      first.state = "browse";
+      first.path = [];
+      first.askAt = 2.8;
+    }
+    this.resolveOverlaps(false);
   }
 
   private makeChatter(i: number, at: Vector3, other: Vector3): Chatter {
@@ -213,7 +243,8 @@ export class Crowd {
     this.group.add(b.root);
     const c: Chatter = {
       b, pos: b.root.position, heading: yaw, angVel: 0, speed: 0, vel: new Vector3(), radius: 0.32, head: (b.height ?? 1.72) - 0.12,
-      partner: null, speaking: false, turnTimer: 0, baseYaw: yaw,
+      partner: null, turnTimer: Infinity, baseYaw: yaw,
+      look: new Vector3(), glanceUntil: 0, nextGlance: 0,
     };
     this.chatters.push(c);
     return c;
@@ -226,7 +257,7 @@ export class Crowd {
   }
 
   private right(h: number) {
-    return new Vector3(-Math.cos(h), 0, Math.sin(h));
+    return right.set(-Math.cos(h), 0, Math.sin(h));
   }
 
   /** stall-local point (x across the counter, y up, z towards the shopper) → world */
@@ -236,82 +267,104 @@ export class Crowd {
     return out.set(s.front.x + tx * x + s.normal.x * (z - 0.9), y, s.front.z + tz * x + s.normal.z * (z - 0.9));
   }
 
-  private segmentHits(a: Vector3, b: Vector3, c: Vector3, r: number) {
-    const abx = b.x - a.x, abz = b.z - a.z;
-    const len2 = abx * abx + abz * abz || 1e-6;
-    const t = MathUtils.clamp(((c.x - a.x) * abx + (c.z - a.z) * abz) / len2, 0, 1);
-    const px = a.x + abx * t, pz = a.z + abz * t;
-    return Math.hypot(c.x - px, c.z - pz) < r ? new Vector3(px, 0, pz) : null;
-  }
-
-  /** Curved route around the pool, with detours around planters. */
+  /** Short paths around the pool, planters and stationary people. The edges
+   * are checked against every obstacle, including narrow gaps between two. */
   private planPath(from: Vector3, to: Vector3, lane: number): Vector3[] {
-    const rr = this.poolR + 0.9;
-    const pts: Vector3[] = [];
-    if (this.segmentHits(from, to, new Vector3(), rr)) {
-      const a0 = Math.atan2(from.x, from.z), a1 = Math.atan2(to.x, to.z);
-      const da = wrap(a1 - a0);
-      const r0 = Math.max(Math.hypot(from.x, from.z), rr + 0.4), r1 = Math.max(Math.hypot(to.x, to.z), rr + 0.4);
-      const n = Math.max(2, Math.ceil(Math.abs(da) / 0.42));
-      for (let k = 1; k < n; k++) {
-        const a = a0 + (da * k) / n;
-        const bulge = Math.sin((Math.PI * k) / n) * 0.35;
-        const r = MathUtils.clamp(MathUtils.lerp(r0, r1, k / n) + lane * 0.6 - bulge, rr + 0.3, this.maxR - 0.4);
-        pts.push(new Vector3(Math.sin(a) * r, 0, Math.cos(a) * r));
+    const circles = [
+      ...this.o.obstacles,
+      ...[...this.chatters, ...this.figures].map((a) => ({ c: a.pos, r: a.radius })),
+    ].map(({ c, r }) => ({ c, r: Math.min(r + 0.48, c.distanceTo(from) - 0.01, c.distanceTo(to) - 0.01) }));
+    const clear = (a: Vector3, b: Vector3) => {
+      const dx = b.x - a.x, dz = b.z - a.z;
+      const len = dx * dx + dz * dz || 1e-6;
+      for (const { c, r } of circles) {
+        const x = c.x - a.x, z = c.z - a.z;
+        const u = MathUtils.clamp((dx * x + dz * z) / len, 0, 1);
+        if ((x - u * dx) ** 2 + (z - u * dz) ** 2 < r * r) return false;
+      }
+      return true;
+    };
+    if (clear(from, to)) return [to];
+    const points = [from, to];
+    for (const { c, r } of circles) {
+      const count = r > 1.5 ? 16 : 8;
+      for (let i = 0; i < count; i++) {
+        const offset = (i + lane) * (2 * Math.PI / count);
+        const point = c.clone().addScaledVector(this.fwd(offset), r + 0.36);
+        if (point.lengthSq() < this.maxR ** 2) points.push(point);
       }
     }
-    pts.push(to.clone());
-    // planter detours
-    const out: Vector3[] = [];
-    let prev = from;
-    for (const p of pts) {
-      for (const ob of this.o.obstacles) {
-        if (ob.c.lengthSq() < 0.01) continue;
-        const hit = this.segmentHits(prev, p, ob.c, ob.r + 0.45);
-        if (hit) {
-          const away = hit.clone().sub(ob.c);
-          away.y = 0;
-          if (away.lengthSq() < 1e-4) away.set(-(p.z - prev.z), 0, p.x - prev.x);
-          away.normalize();
-          out.push(ob.c.clone().addScaledVector(away, ob.r + 0.75));
+    const distance = points.map(() => Infinity);
+    const prev = points.map(() => -1);
+    const visited = new Set<number>();
+    distance[0] = 0;
+    for (;;) {
+      let best = Infinity, at = -1;
+      for (let i = 0; i < points.length; i++) {
+        if (visited.has(i)) continue;
+        const score = distance[i] + points[i].distanceTo(to);
+        if (score < best) { best = score; at = i; }
+      }
+      if (at < 0 || at === 1) break;
+      visited.add(at);
+      for (let i = 1; i < points.length; i++) {
+        if (visited.has(i)) continue;
+        const d = distance[at] + points[i].distanceTo(points[at]);
+        if (d < distance[i] && clear(points[at], points[i])) {
+          prev[i] = at;
+          distance[i] = d;
         }
       }
-      out.push(p);
-      prev = p;
     }
-    return out;
+    const path: Vector3[] = [];
+    for (let i = 1; i > 0; i = prev[i]) path.unshift(points[i]);
+    return path;
   }
 
-  private occupancy(i: number) {
-    let n = 0;
-    for (const w of this.walkers) if (w.stall === i && !w.leader) n++;
-    return n;
+  private visitStall(w: Walker, previous = -1): boolean {
+    const count = this.o.stalls.length;
+    const start = this.rng.int(0, count - 1);
+    for (let j = 0; j < count; j++) {
+      const i = (start + j) % count;
+      if (i === previous || i === this.reservedStall || this.slots[i].size >= 2) continue;
+      const free = counterX.map((x, k) => {
+        const p = this.stallPoint(i, x, 0, 1.8);
+        return !this.slots[i].has(k) && !this.agents.some((a) => a.pos.distanceToSquared(p) < 0.59)
+          && this.player.pos.distanceToSquared(p) > 0.88;
+      });
+      const party = [w, ...w.followers];
+      const slots = counterX.map((_, k) => k).filter((k) => party.every((_, n) => free[k + n]));
+      if (!slots.length) continue;
+      const slot = this.rng.pick(slots);
+      party.forEach((member, n) => {
+        member.slot = slot + n;
+        member.stall = i;
+        this.slots[i].add(member.slot);
+      });
+      const dest = this.stallPoint(i, counterX[slot] + this.rng.range(-0.06, 0.06), 0, this.rng.range(1.74, 1.86));
+      const s = this.o.stalls[i];
+      w.goalYaw = Math.atan2(-s.normal.x, -s.normal.z);
+      w.path = this.planPath(w.pos, dest, w.lane);
+      w.timer = this.rng.range(8, 16);
+      w.askAt = this.rng.next() < 0.72 ? this.rng.range(1.8, 4.5) : Infinity;
+      return true;
+    }
+    return false;
   }
 
   private pickDestination(w: Walker) {
     const rng = this.rng;
-    const stalls = this.o.stalls;
     const prevStall = w.stall;
-    if (w.stall >= 0 && w.slot >= 0) this.slots[w.stall].delete(w.slot);
-    w.stall = -1;
-    w.slot = -1;
+    for (const member of [w, ...w.followers]) {
+      if (member.stall >= 0) this.slots[member.stall].delete(member.slot);
+      member.stall = member.slot = -1;
+    }
     w.talked = false;
+    w.state = "walk";
+    w.stuck = 0;
     const r = rng.next();
-    if (stalls.length && r < 0.74) {
-      // a stall with room, not the one we just left
-      const order = stalls.map((_, i) => i).sort(() => rng.next() - 0.5);
-      const i = order.find((k) => k !== prevStall && this.occupancy(k) < 2 && this.slots[k].size < 4) ?? order[0];
-      const free = [0, 1, 2, 3].filter((k) => !this.slots[i].has(k));
-      const slot = free.length ? free[rng.int(0, free.length - 1)] : rng.int(0, 3);
-      this.slots[i].add(slot);
-      const xs = [-1.12, -0.38, 0.38, 1.12];
-      const dest = this.stallPoint(i, xs[slot] + rng.range(-0.12, 0.12), 0, 0.9 + rng.range(0.78, 0.95));
-      w.stall = i;
-      w.slot = slot;
-      w.goalYaw = Math.atan2(-stalls[i].normal.x, -stalls[i].normal.z);
-      w.path = this.planPath(w.pos, dest, w.lane);
-      w.timer = rng.range(7, 16);
-    } else if (r < 0.88) {
+    if (r < 0.74 && this.visitStall(w, prevStall)) return;
+    if (r < 0.88) {
       // watch the fountain for a moment
       const a = rng.range(-Math.PI, Math.PI);
       const rr = this.poolR + rng.range(0.55, 0.9);
@@ -328,32 +381,62 @@ export class Crowd {
       w.path = this.planPath(w.pos, dest, w.lane);
       w.timer = rng.range(2, 5);
     }
-    w.state = "walk";
+  }
+
+  /** Clear the counter during the approach, before the visitor stops behind a shopper. */
+  private makeRoom(index: number) {
+    if (this.watchedStall !== index) {
+      this.watchedStall = index;
+      this.approachingUntil = this.time + 3;
+    }
+    const stall = this.o.stalls[index];
+    this.reservedStall = stall && (this.time < this.approachingUntil || this.player.pos.distanceToSquared(stall.front) < 20) ? index : -1;
+    if (this.reservedStall < 0) return;
+    for (const w of this.walkers) {
+      if (w.leader || w.stall !== index) continue;
+      const side = w.slot < 2 ? -1 : 1;
+      const atCounter = w.pos.distanceToSquared(stall.front) < 3.8;
+      if (this.vendors[index].exchange?.customer === w) {
+        this.vendors[index].exchange = null;
+        w.b.stopTalking?.();
+      }
+      this.pickDestination(w);
+      if (!atCounter) continue;
+      // Take a short step toward the nearest clear end of the counter before
+      // turning back into the crowd. Leave the space in front of the crates open.
+      const exit = this.stallPoint(index, side * 1.72, 0, 2.25);
+      if (this.figures.some((f) => f.pos.distanceToSquared(exit) < 0.6))
+        this.stallPoint(index, side * 1.72, 0, 2.95, exit);
+      w.path = [exit, ...this.planPath(exit, w.path[w.path.length - 1], w.lane)];
+      w.asideUntil = this.time + 1.65;
+    }
   }
 
   // ───────────────────────────── update ─────────────────────────────
 
-  update(dt: number, camera: Vector3) {
+  update(dt: number, camera: Vector3, currentStall = -1) {
     dt = Math.min(dt, 0.1);
     const P = this.player;
-    P.pos.set(camera.x, 0, camera.z);
-    if (!P.init) {
-      P.prev.copy(P.pos);
-      P.init = true;
-    }
+    // The flyover camera is not a pedestrian.
+    const walking = camera.y < 2.5;
+    if (walking) P.pos.set(camera.x, 0, camera.z);
+    else P.pos.set(0, 0, this.maxR + 20);
+    if (!P.init) P.prev.copy(P.pos);
     P.vel.copy(P.pos).sub(P.prev).multiplyScalar(1 / Math.max(dt, 1e-3));
     if (P.vel.length() > 6) P.vel.setLength(6);
     P.prev.copy(P.pos);
+    P.init = walking;
     const eye = camera;
 
     this.time += dt;
+    this.makeRoom(currentStall);
     this.updateVendors(dt, eye);
     this.updateChatters(dt, eye);
     this.updateFigures(dt, eye);
     for (const w of this.walkers) this.updateWalker(w, dt, eye);
-    this.resolveOverlaps();
+    this.resolveOverlaps(walking);
 
-    for (const a of [...this.vendors, ...this.chatters, ...this.figures, ...this.walkers]) {
+    for (const a of this.agents) {
       a.b.root.rotation.y = a.heading;
       a.b.speed = a.speed;
       a.b.turn = a.angVel;
@@ -371,19 +454,32 @@ export class Crowd {
 
   private updateVendors(dt: number, eye: Vector3) {
     const P = this.player;
-    for (const v of this.vendors) {
+    for (const [i, v] of this.vendors.entries()) {
       const dPlayer = Math.hypot(P.pos.x - v.pos.x, P.pos.z - v.pos.z);
       const toPlayer = Math.atan2(P.pos.x - v.pos.x, P.pos.z - v.pos.z);
       const inFront = Math.abs(wrap(toPlayer - v.baseYaw)) < 1.5;
-      // who deserves attention: the visitor, else a shopper at this stall
-      let focus: Vector3 | null = null;
-      if (dPlayer < 6 && inFront) focus = eye;
-      else {
-        const idx = this.vendors.indexOf(v);
-        const s = this.walkers.find((w) => w.stall === idx && w.state === "browse");
-        if (s) focus = tmp.set(s.pos.x, s.head, s.pos.z).clone();
+      const near = dPlayer < (i === this.reservedStall ? 5.3 : 3.8) && inFront;
+      const exchange = v.exchange;
+      if (exchange) {
+        const { customer, replyAt, end, answering } = exchange;
+        if (this.time >= end || customer.state !== "browse") {
+          v.exchange = null;
+          v.actTimer = this.rng.range(4, 8);
+        } else if (!answering && this.time >= replyAt) {
+          exchange.answering = true;
+          v.b.act(this.rng.next() < 0.6 ? "present" : "talk", end - this.time);
+          customer.b.act("listen", end - this.time);
+        }
       }
-      v.focus = focus;
+      const shopper = v.exchange?.customer ?? this.walkers.find((w) => w.stall === i && w.state === "browse" && !w.leader);
+      // Finish a response before acknowledging the next visitor.
+      let focus: Vector3 | null = null;
+      if (near && !v.exchange) focus = eye;
+      else if (shopper) {
+        focus = v.look.set(shopper.pos.x, shopper.head, shopper.pos.z);
+        if (v.exchange?.answering && this.time < v.exchange.replyAt + 1.15)
+          this.stallPoint(i, counterX[shopper.slot], 0.95, 0.48, focus);
+      } else if (dPlayer < 5 && inFront) focus = eye;
       let goal = v.baseYaw;
       if (focus) {
         const want = Math.atan2(focus.x - v.pos.x, focus.z - v.pos.z);
@@ -393,12 +489,13 @@ export class Crowd {
       v.b.lookTarget = focus;
       // greet the visitor as they arrive
       v.greetCool -= dt;
-      const near = dPlayer < 4.2 && inFront;
-      if (near && !v.near && v.greetCool <= 0 && !v.b.busy()) {
-        v.b.act("wave");
-        v.greetCool = 25;
+      v.nearTime = near ? v.nearTime + dt : 0;
+      if (v.exchange) continue;
+      if (v.nearTime > 0.35 && v.nearTime < 3 && v.greetCool <= 0 && !v.b.busy()) {
+        v.b.act(this.rng.next() < 0.65 ? "wave" : "present", 3.6);
+        v.greetCool = this.rng.range(22, 38);
+        v.actTimer = this.rng.range(7, 11);
       }
-      v.near = near;
       v.actTimer -= dt;
       if (v.actTimer <= 0 && !v.b.busy()) {
         v.actTimer = this.rng.range(6, 13);
@@ -435,7 +532,10 @@ export class Crowd {
   /** Stop speaking early (card closed). */
   hush(id: string) {
     const f = this.figures.find((x) => x.id === id);
-    if (f) f.speakUntil = 0;
+    if (f) {
+      f.speakUntil = 0;
+      f.b.stopTalking?.();
+    }
   }
 
   /** World position + root of each figure (for click targets). */
@@ -449,49 +549,58 @@ export class Crowd {
       const p = c.partner!;
       const dPlayer = Math.hypot(P.pos.x - c.pos.x, P.pos.z - c.pos.z);
       // the listener glances at a visitor who stops right next to them; otherwise eyes on the partner
-      const listening = c.speaking; // "speaking" = it is our turn next, i.e. we are listening now
-      c.b.lookTarget = listening && dPlayer < 2.4 ? eye : (c.b.lookTarget && c.b.lookTarget !== eye ? c.b.lookTarget.set(p.pos.x, p.head, p.pos.z) : new Vector3(p.pos.x, p.head, p.pos.z));
+      const listening = c.turnTimer !== Infinity;
+      if (listening && dPlayer < 2.4 && this.time > c.nextGlance) {
+        c.glanceUntil = this.time + this.rng.range(0.55, 1.2);
+        c.nextGlance = this.time + this.rng.range(9, 17);
+      }
+      c.b.lookTarget = listening && this.time < c.glanceUntil ? eye : c.look.set(p.pos.x, p.head, p.pos.z);
       c.turnTimer -= dt;
-      if (c.speaking && c.turnTimer <= 0) {
+      if (c.turnTimer <= 0) {
         const dur = this.rng.range(4, 9);
         c.b.act("talk", dur);
         p.b.act("listen", dur);
-        c.speaking = false;
-        p.speaking = true;
         p.turnTimer = dur + this.rng.range(0.3, 1.2);
-        c.turnTimer = 999;
+        c.turnTimer = Infinity;
       }
       this.turnTowards(c, c.baseYaw, dt, 1);
     }
   }
 
   private updateWalker(w: Walker, dt: number, eye: Vector3) {
-    const rng = this.rng;
+    w.lastPos.copy(w.pos);
     const L = w.leader;
     let dest: Vector3 | null = null;
     let arriveSpeed = w.maxSpeed;
 
     if (L) {
       // companion: keep beside the leader (a little behind when walking)
-      const walking = L.speed > 0.25;
+      const walking = L.state === "walk";
       const fh = L.heading;
-      tmp.copy(L.pos).addScaledVector(this.right(fh), 0.68 * w.side);
-      if (walking) tmp.addScaledVector(this.fwd(fh), -0.12);
-      dest = tmp.clone();
-      const d = Math.hypot(dest.x - w.pos.x, dest.z - w.pos.z);
-      arriveSpeed = MathUtils.clamp(L.speed + d * 1.4, 0, w.maxSpeed * 1.3);
-      w.state = walking ? "walk" : L.state;
-      w.stall = L.stall;
-      w.goalYaw = walking ? null : L.goalYaw ?? L.heading;
-      if (d < 0.12 && !walking) dest = null;
+      dest = w.beside.copy(L.pos).addScaledVector(this.right(fh), 0.71 * w.side);
+      if (walking) dest.addScaledVector(this.fwd(fh), -0.17);
+      if (L.state === "browse" && w.slot >= 0) this.stallPoint(w.stall, counterX[w.slot], 0, 1.82, dest);
+      const d = dest.distanceTo(w.pos);
+      arriveSpeed = MathUtils.clamp(L.speed + d * 1.6, 0, w.maxSpeed * 1.35);
+      const settled = !walking && d < (w.state === "walk" ? 0.22 : 0.44);
+      if (settled && w.state !== L.state) w.nextLook = 0;
+      w.state = settled ? L.state : "walk";
+      w.goalYaw = settled ? L.goalYaw ?? L.heading : null;
+      if (settled) dest = null;
     } else if (w.state === "walk") {
-      while (w.path.length > 1 && Math.hypot(w.path[0].x - w.pos.x, w.path[0].z - w.pos.z) < 0.75) w.path.shift();
+      const threshold = this.time < w.asideUntil ? 0.25 : 0.48;
+      while (w.path.length > 1 && w.path[0].distanceToSquared(w.pos) < threshold * threshold) w.path.shift();
       dest = w.path[0] || null;
       if (dest) {
         const d = Math.hypot(dest.x - w.pos.x, dest.z - w.pos.z);
         const last = w.path.length === 1;
-        if (last) arriveSpeed = w.maxSpeed * MathUtils.smoothstep(d, 0.05, 1.5) + 0.06;
-        if (last && (d < 0.16 || (d < 0.5 && w.stuck > 2.5))) {
+        if (last) arriveSpeed = Math.min(w.maxSpeed, d * 1.65);
+        for (const companion of w.followers) {
+          // A parent waits if a planter or a passer-by separates the pair.
+          const gap = companion.pos.distanceTo(w.pos);
+          arriveSpeed *= 1 - 0.92 * MathUtils.smoothstep(gap, 1.05, 2.05);
+        }
+        if (last && (d < 0.21 || (d < 0.5 && w.stuck > 1.2))) {
           w.path = [];
           dest = null;
           w.state = w.stall >= 0 ? "browse" : "linger";
@@ -506,7 +615,7 @@ export class Crowd {
     }
 
     // ── steering
-    const desired = new Vector3();
+    const desired = w.desired.set(0, 0, 0);
     if (dest) {
       tmp.copy(dest).sub(w.pos);
       tmp.y = 0;
@@ -518,31 +627,36 @@ export class Crowd {
     const dlen = desired.length();
     let goalHeading = w.heading;
     if (dlen > 0.05) goalHeading = Math.atan2(desired.x, desired.z);
-    else if (w.goalYaw != null) goalHeading = w.goalYaw;
+    else if (w.goalYaw != null) {
+      goalHeading = w.goalYaw;
+      const vendor = this.vendors[w.stall];
+      if (vendor?.exchange?.customer === w) {
+        const yaw = Math.atan2(vendor.pos.x - w.pos.x, vendor.pos.z - w.pos.z);
+        goalHeading += MathUtils.clamp(wrap(yaw - goalHeading), -0.84, 0.84);
+      }
+    }
     const maxTurn = MathUtils.lerp(2.6, 1.5, MathUtils.clamp(w.speed / 1.2, 0, 1));
     const diff = this.turnTowards(w, goalHeading, dt, maxTurn);
-    const targetSpeed = dlen > 0.05 ? Math.min(dlen, w.maxSpeed * 1.3) * MathUtils.clamp(Math.cos(diff) * 1.25, 0.12, 1) : 0;
-    const accel = targetSpeed > w.speed ? 0.95 : 1.9;
+    const targetSpeed = dlen > 0.05 ? Math.min(dlen, w.maxSpeed * 1.3) * MathUtils.clamp(Math.cos(diff) * 1.25, 0, 1) : 0;
+    const accel = targetSpeed > w.speed ? (this.time < w.asideUntil ? 1.55 : 0.95) : 1.9;
     w.speed = targetSpeed > w.speed ? Math.min(targetSpeed, w.speed + accel * dt) : Math.max(targetSpeed, w.speed - accel * dt);
     const f = this.fwd(w.heading);
     w.vel.copy(f).multiplyScalar(w.speed);
     w.pos.addScaledVector(w.vel, dt);
-    if (w.state === "walk" && w.speed < 0.15 && dest) w.stuck += dt;
+    // Measure progress toward the waypoint. Circling a blocked counter is
+    // still being stuck even when the feet are moving at full speed.
+    if (w.state === "walk" && dest && w.pos.distanceTo(dest) >= w.lastPos.distanceTo(dest) - 0.09 * dt) w.stuck += dt;
     else w.stuck = Math.max(0, w.stuck - dt);
     if (!L && w.stuck > 6) {
       w.stuck = 0;
       this.pickDestination(w);
     }
-    this.keepInside(w);
-
     // ── attention
     this.walkerGaze(w, dt, eye);
-    void rng;
   }
 
   /** Predictive (time-to-collision) avoidance + separation + obstacle and boundary forces. */
   private avoid(w: Walker, desired: Vector3) {
-    const others: Agent[] = [...this.walkers, ...this.vendors, ...this.chatters, ...this.figures];
     const P = this.player;
     const consider = (pos: Vector3, vel: Vector3, r: number, weight: number) => {
       const rx = pos.x - w.pos.x, rz = pos.z - w.pos.z;
@@ -583,11 +697,26 @@ export class Crowd {
       desired.x += ax * urgency;
       desired.z += az * urgency;
     };
-    for (const o of others) {
+    for (const o of this.agents) {
       if (o === (w as Agent) || o === (w.leader as Agent) || (w.followers as Agent[]).includes(o)) continue;
       consider(o.pos, o.vel, o.radius, 1);
     }
     consider(P.pos, P.vel, 0.35, 1.3);
+    // Keep moving pedestrians out of the visitor's view of the crates, too.
+    const stall = this.o.stalls[this.reservedStall];
+    if (stall) {
+      const n = stall.normal;
+      const dx = w.pos.x - stall.front.x, dz = w.pos.z - stall.front.z;
+      const depth = dx * n.x + dz * n.z;
+      const lateral = dx * n.z - dz * n.x;
+      const viewer = tmp.subVectors(P.pos, stall.front).dot(n);
+      const end = MathUtils.clamp(viewer, 1.75, 4);
+      if (depth < end && Math.abs(lateral) < 1.55) {
+        const k = Math.sign(lateral || w.side) * (1.55 - Math.abs(lateral)) * 1.25;
+        desired.x += n.z * k + n.x * 0.96;
+        desired.z += -n.x * k + n.z * 0.96;
+      }
+    }
     for (const ob of this.o.obstacles) {
       const dx = w.pos.x - ob.c.x, dz = w.pos.z - ob.c.z;
       const d = Math.hypot(dx, dz);
@@ -624,20 +753,43 @@ export class Crowd {
   }
 
   /** People never interpenetrate: push overlapping walkers apart (static people don't move). */
-  private resolveOverlaps() {
-    const all: Agent[] = [...this.walkers, ...this.vendors, ...this.chatters, ...this.figures];
-    for (const w of this.walkers) {
-      for (const o of all) {
-        if (o === w) continue;
-        const dx = w.pos.x - o.pos.x, dz = w.pos.z - o.pos.z;
-        const d = Math.hypot(dx, dz);
-        const m = w.radius + o.radius;
-        if (d < m && d > 1e-4) {
-          const movable = this.walkers.includes(o as Walker);
-          const push = (m - d) * (movable ? 0.5 : 1);
-          w.pos.x += (dx / d) * push;
-          w.pos.z += (dz / d) * push;
+  private resolveOverlaps(includePlayer: boolean) {
+    // Visit each pair once, splitting the correction only when both can move.
+    // Re-project onto the walkable paving after resolving a crowded corner.
+    for (let pass = 0; pass < 4; pass++) {
+      let moved = false;
+      for (let i = 0; i < this.walkers.length; i++) {
+        const w = this.walkers[i];
+        this.keepInside(w);
+        for (let j = i + 1; j < this.agents.length + Number(includePlayer); j++) {
+          const other = this.agents[j];
+          const pos = other?.pos ?? this.player.pos;
+          const dx = w.pos.x - pos.x, dz = w.pos.z - pos.z;
+          const min = w.radius + (other?.radius ?? 0.33);
+          if (dx * dx + dz * dz >= min * min) continue;
+          const d = Math.hypot(dx, dz);
+          const movable = j < this.walkers.length;
+          const push = (min - d) * (movable ? 0.5 : 1);
+          const x = d > 1e-5 ? dx / d : Math.cos(w.heading);
+          const z = d > 1e-5 ? dz / d : -Math.sin(w.heading);
+          w.pos.x += x * push;
+          w.pos.z += z * push;
+          if (movable) {
+            pos.x -= x * push;
+            pos.z -= z * push;
+          }
+          moved = moved || push > 1e-4;
         }
+      }
+      if (!moved) break;
+    }
+    for (const w of this.walkers) {
+      this.keepInside(w);
+      // Do not play a full walking stride when blocked by another person.
+      if (w.speed > 0) {
+        const travel = tmp.subVectors(w.pos, w.lastPos).dot(this.fwd(w.heading));
+        if (travel <= 0) w.speed = 0;
+        w.vel.copy(this.fwd(w.heading)).multiplyScalar(w.speed);
       }
     }
   }
@@ -653,24 +805,32 @@ export class Crowd {
       w.glanceT = rng.range(1.1, 2.4);
       w.glanceCool = rng.range(7, 14);
     }
-    if (w.glanceT > 0) {
+    if (w.glanceT > 0 && this.vendors[w.stall]?.exchange?.customer !== w) {
       w.b.lookTarget = eye;
       return;
     }
     if (w.state === "browse" && w.stall >= 0) {
       const i = w.stall;
-      // talk to the vendor once in a while
-      if (!w.talked && !w.leader && w.timer < 9 && rng.next() < dt * 0.25 && !w.b.busy()) {
-        w.talked = true;
-        const v = this.vendors[i];
-        const dur = rng.range(3.5, 6);
-        w.b.act("talk", dur);
-        if (v && !v.b.busy()) v.b.act(rng.next() < 0.5 ? "present" : "listen", dur);
-        w.timer = Math.max(w.timer, dur + 1.5);
-      }
       const v = this.vendors[i];
-      if (w.b.busy() && v) {
-        w.b.lookTarget = w.look.set(v.pos.x, v.head, v.pos.z);
+      // A shopper inspects the crates, asks a question, then listens while the
+      // seller points out the produce. One conversation per stall at a time.
+      w.askAt -= dt;
+      if (!w.talked && !w.leader && w.askAt <= 0 && !w.b.busy() && !v.exchange && !v.b.busy() && !v.nearTime) {
+        w.talked = true;
+        const question = rng.range(2, 3.4);
+        const replyAt = this.time + question + rng.range(0.25, 0.58);
+        const end = replyAt + rng.range(2.6, 4.1);
+        v.exchange = { customer: w, replyAt, end, answering: false };
+        w.b.act("talk", question);
+        v.b.act("listen", question);
+        w.timer = Math.max(w.timer, end - this.time + rng.range(1.7, 3.4));
+      }
+      if (v.exchange?.customer === w) {
+        const elapsed = this.time - v.exchange.replyAt;
+        w.b.lookTarget = elapsed > 0.45 && elapsed < 1.75
+          ? this.stallPoint(i, counterX[w.slot], 0.94, 0.48, w.look)
+          : w.look.set(v.pos.x, v.head, v.pos.z);
+        w.nextLook = 0;
         return;
       }
       w.nextLook -= dt;
@@ -718,15 +878,15 @@ export class Crowd {
 
   /** Characters to raycast-ignore / dispose. */
   all(): Object3D[] {
-    return [...this.vendors, ...this.chatters, ...this.figures, ...this.walkers].map((a) => a.b.root);
+    return this.agents.map((a) => a.b.root);
   }
 
   /** Positions the shopper should not walk through. */
   colliders(): Vector3[] {
-    return [...this.vendors, ...this.chatters, ...this.figures, ...this.walkers].map((a) => a.pos);
+    return this.positions;
   }
 
   dispose() {
-    [...this.vendors, ...this.chatters, ...this.figures, ...this.walkers].forEach((a) => a.b.dispose());
+    this.agents.forEach((a) => a.b.dispose());
   }
 }

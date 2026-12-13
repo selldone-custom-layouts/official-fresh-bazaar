@@ -3,7 +3,7 @@
   Uses the standard storefront basket flow (AddToBasket / RemoveFromBasket from the global mixin).
 -->
 <template>
-  <aside class="fm-panel" :class="{ rtl }" role="dialog" :aria-label="title">
+  <aside v-dialog-focus class="fm-panel" :class="{ rtl }" role="dialog" :aria-label="title">
     <button class="fm-panel__close" :aria-label="T('close')" @click="$emit('close')">
       <span aria-hidden="true">✕</span>
     </button>
@@ -24,7 +24,7 @@
     </div>
 
     <div v-if="gallery.length > 1" class="fm-panel__gallery">
-      <button v-for="(g, i) in gallery" :key="g.thumb" :class="{ active: i === galleryIndex }" @click="galleryIndex = i">
+      <button v-for="(g, i) in gallery" :key="g.thumb" :aria-label="T('photo') + ' ' + (i + 1)" :aria-pressed="galleryIndex === i" :class="{ active: i === galleryIndex }" @click="galleryIndex = i; $emit('photo', shownImage)">
         <img :src="g.thumb" alt="" loading="lazy" />
       </button>
     </div>
@@ -36,7 +36,12 @@
       <span v-if="discountPercent" class="fm-panel__badge">−{{ discountPercent }}%</span>
     </div>
 
-    <div class="fm-panel__stock" :class="{ out: soldOut }">
+    <p v-if="loading" role="status" class="fm-panel__stock">{{ T("loading_product") }}</p>
+    <div v-else-if="loadError" role="alert" class="fm-panel__stock out">
+      {{ T("product_error") }}
+      <button class="fm-link" @click="fetch">{{ T("retry") }}</button>
+    </div>
+    <div v-else-if="!configure" class="fm-panel__stock" :class="{ out: soldOut }">
       <span class="fm-dot"></span>{{ soldOut ? T("sold_out") : stock !== null && stock <= 10 ? T("only_left").replace("{n}", String(stock)) : T("in_stock") }}
     </div>
 
@@ -45,7 +50,7 @@
       <button v-if="description.length > 180" class="fm-link" @click="descOpen = !descOpen">{{ descOpen ? T("less") : T("more") }}</button>
     </div>
 
-    <div v-if="variants.length" class="fm-panel__variants">
+    <div v-if="variants.length && !configure" class="fm-panel__variants">
       <div class="fm-panel__label">{{ T("options") }}</div>
       <div class="fm-panel__chips">
         <button
@@ -53,7 +58,9 @@
           :key="v.id"
           class="fm-chip"
           :class="{ active: variant && variant.id === v.id, disabled: !v.quantity }"
-          :disabled="!v.quantity"
+          :disabled="busy || !v.quantity"
+          :aria-label="variantLabel(v) || v.color"
+          :aria-pressed="variant?.id === v.id"
           @click="variant = v"
         >
           <span v-if="v.color" class="fm-chip__color" :style="{ background: v.color }"></span>
@@ -62,27 +69,35 @@
       </div>
     </div>
 
-    <div class="fm-panel__qty">
-      <div class="fm-panel__label">{{ T("quantity") }}</div>
-      <div class="fm-stepper">
-        <button :disabled="count <= 1 || busy" @click="count--" aria-label="−">−</button>
-        <span>{{ count }}</span>
-        <button :disabled="busy || (maxCount && count >= maxCount)" @click="count++" aria-label="+">+</button>
+    <router-link v-if="configure" class="fm-buy" :to="{ name: productRoute, params: { product_id: product.id } }">
+      {{ T("configure") }} ›
+    </router-link>
+    <template v-else-if="full && !loadError">
+      <div class="fm-panel__qty">
+        <div class="fm-panel__label">{{ T("quantity") }}</div>
+        <div class="fm-stepper">
+          <button :disabled="busy || count <= limits.stepMin || soldOut" @click="count = limits.move(count, -1)" :aria-label="T('decrease')">−</button>
+          <input v-if="limits.fractional" v-model.number="count" type="number" step="0.001" inputmode="decimal" :min="limits.min" :max="Number.isFinite(limits.max) ? limits.max : undefined" :aria-label="T('quantity')" :disabled="busy || soldOut" />
+          <span v-else>{{ count }}</span>
+          <small v-if="unit" dir="auto">{{ unit }}</small>
+          <button :disabled="busy || count >= limits.max || soldOut" @click="count = limits.move(count, 1)" :aria-label="T('increase')">+</button>
+        </div>
+        <div v-if="inBasket" class="fm-panel__inbasket">
+          {{ T("in_basket") }}: <b>{{ inBasket.count }}</b>
+          <button class="fm-link" :disabled="busy" @click="remove">{{ T("remove") }}</button>
+        </div>
       </div>
-      <div v-if="inBasket" class="fm-panel__inbasket">
-        {{ T("in_basket") }}: <b>{{ inBasket.count }}</b>
-        <button class="fm-link" :disabled="busy" @click="remove">{{ T("remove") }}</button>
-      </div>
-    </div>
 
-    <button class="fm-buy" :disabled="busy || soldOut || (variants.length && !variant)" @click="add">
-      <span v-if="busy" class="fm-spin"></span>
-      <template v-else>
-        <span class="fm-buy__icon" aria-hidden="true">🧺</span>
-        {{ inBasket ? T("update") : T("add") }}
-        <u-price v-if="!soldOut" :amount="price * count" class="fm-buy__sum"></u-price>
-      </template>
-    </button>
+      <button class="fm-buy" :disabled="busy || !canAdd" @click="add">
+        <span v-if="busy" class="fm-spin"></span>
+        <template v-else-if="!canAdd">{{ soldOut ? T("sold_out") : T("unavailable") }}</template>
+        <template v-else>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h16l-2 10H6L4 10ZM8 10l4-7 4 7m-6 4v2m4-2v2"/></svg>
+          {{ inBasket ? T("update") : T("add") }}
+          <u-price v-if="!soldOut" :amount="price * count" class="fm-buy__sum"></u-price>
+        </template>
+      </button>
+    </template>
 
     <div v-if="facts.length" class="fm-panel__facts">
       <div v-for="f in facts" :key="f.label"><span>{{ f.label }}</span><b dir="auto">{{ f.value }}</b></div>
@@ -105,7 +120,7 @@
       {{ T("details") }} ›
     </router-link>
 
-    <p class="fm-panel__hint">{{ T("drag_rotate") }}</p>
+    <p v-if="!showingPhoto" class="fm-panel__hint">{{ T("drag_rotate") }}</p>
   </aside>
 </template>
 
@@ -116,20 +131,26 @@ import ProductMixin from "@selldone/components-vue/mixin/product/ProductMixin.ts
 import AuthMixin from "@selldone/components-vue/mixin/auth/AuthMixin.ts";
 import { ShopOptionsHelper } from "@selldone/core-js/helper/shop/ShopOptionsHelper";
 import { loadProductDetails } from "./data/marketCatalog";
+import { quantityLimits } from "./data/quantity";
+import { dialogFocus } from "./dialogFocus";
 
 export default {
   name: "MarketProductPanel",
+  directives: { dialogFocus },
   mixins: [CurrencyMixin, ProductMixin, AuthMixin],
   inject: ["$shop"],
   props: {
     product: { type: Object, required: true },
     stallTitle: { type: String, default: "" },
+    showingPhoto: Boolean,
     rtl: Boolean,
     locale: String,
   },
-  emits: ["close", "added"],
+  emits: ["close", "added", "photo"],
   data: () => ({
     full: null as any,
+    loading: true,
+    loadError: false,
     variant: null as any,
     count: 1,
     busy: false,
@@ -143,9 +164,6 @@ export default {
     },
     title(): string {
       return this.p.title || this.p.title_en || "";
-    },
-    image(): string | null {
-      return this.p.icon ? this.getShopImagePath(this.p.icon, 128) : null;
     },
     /** main image + gallery from the shop (original size, falling back to the CDN thumbnail) */
     gallery(): Array<{ full: string; thumb: string }> {
@@ -229,7 +247,15 @@ export default {
       return this.p.unit || null;
     },
     variants(): any[] {
-      return (this.full?.variants || []).filter((v: any) => v && v.enable !== false);
+      const rows = this.full?.product_variants ?? this.full?.variants;
+      return Array.isArray(rows) ? rows.filter((v: any) => v?.id && v.enable !== false) : [];
+    },
+    configure(): boolean {
+      const p = this.full;
+      // Hand off products requiring the storefront's complete option selectors.
+      return !!p && !!(this.type === "SUBSCRIPTION" || this.type === "SERVICE" || p.inputs?.length > 0 ||
+        p.vendor_products?.length > 0 || p.valuation_id || (p.price_input && p.price_input !== "default") ||
+        ((p.product_variants?.length || p.variants?.length) && !this.variants.length));
     },
     price(): number {
       try {
@@ -256,8 +282,12 @@ export default {
     soldOut(): boolean {
       return this.stock !== null && this.stock <= 0;
     },
-    maxCount(): number | null {
-      return this.stock && this.stock > 0 ? this.stock : null;
+    limits() {
+      return quantityLimits(this.p, this.variant);
+    },
+    canAdd(): boolean {
+      return !!this.full && !this.configure && !this.loading && !this.loadError && !this.soldOut &&
+        (!this.variants.length || !!this.variant) && this.limits.valid(this.count);
     },
     type(): string {
       return this.p.type || "PHYSICAL";
@@ -285,12 +315,10 @@ export default {
         this.fetch();
       },
     },
-    inBasket: {
-      immediate: true,
-      handler(v: any) {
-        if (v && v.count) this.count = v.count;
-      },
+    variant() {
+      this.resetCount();
     },
+    "inBasket.count"() { this.resetCount(); },
   },
   methods: {
     T(k: any) {
@@ -298,15 +326,27 @@ export default {
     },
     async fetch() {
       const id = this.product.id;
+      this.loading = true;
+      this.loadError = false;
       try {
         const full = await loadProductDetails(id);
-        if (this.product.id !== id || !full) return;
+        if (this.product.id !== id) return;
+        if (!full || full.id !== id) {
+          this.loadError = true;
+          return;
+        }
         this.full = full;
         const vs = this.variants;
         if (vs.length) this.variant = vs.find((v: any) => v.quantity > 0) || vs[0];
+        this.resetCount();
       } catch (e) {
-        /* keep list data */
+        if (this.product.id === id) this.loadError = true;
+      } finally {
+        if (this.product.id === id) this.loading = false;
       }
+    },
+    resetCount() {
+      this.count = this.inBasket?.count ?? this.limits.initial;
     },
     list(x: any): string[] {
       if (!x) return [];
@@ -331,18 +371,30 @@ export default {
       return false;
     },
     add() {
-      if (this.needsLogin()) return;
+      if (this.busy || !this.canAdd || this.needsLogin()) return;
+      const updated = !!this.inBasket;
+      const count = this.count;
+      const variantId = this.variant?.id ?? null;
+      let failed = false;
       this.busy = true;
       this.AddToBasket(
         this.$shop.name,
         this.p,
         this.variant,
-        this.count,
-        () => (this.busy = false),
+        count,
         () => {
+          failed = true;
           this.busy = false;
-          this.$emit("added", { product: this.p, count: this.count });
         },
+        // The global mixin can return a corrected basket AND an error in the same response.
+        (basket: any) => queueMicrotask(() => {
+          this.busy = false;
+          const item = basket?.items?.find((i: any) => i.product_id === this.product.id && (i.variant_id ?? null) === variantId);
+          if (!failed && item && Number(item.count) === count) this.$emit("added", { product: this.p, count, updated });
+        }),
+        this.inBasket?.preferences ?? null,
+        this.inBasket?.vendor_product ?? null,
+        this.inBasket?.subscription_price ?? null,
       );
     },
     remove() {
@@ -354,7 +406,7 @@ export default {
         () => (this.busy = false),
         () => {
           this.busy = false;
-          this.count = 1;
+          this.count = this.limits.initial;
         },
       );
     },
@@ -670,6 +722,18 @@ export default {
   text-align: center;
   font-weight: 900;
   font-size: 18px;
+}
+.fm-stepper input {
+  width: 68px;
+  height: 42px;
+  text-align: center;
+  font-weight: bold;
+  appearance: textfield;
+}
+.fm-stepper input::-webkit-inner-spin-button { appearance: none; }
+.fm-stepper small {
+  padding-inline-end: 6px;
+  color: #735134;
 }
 .fm-panel__inbasket {
   margin-top: 10px;

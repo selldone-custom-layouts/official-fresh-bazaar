@@ -49,6 +49,7 @@ export const ROSTER: AvatarInfo[] = [
   { id: "Female_Adult_11", sex: "f", role: "vendor" },
   { id: "Male_Adult_14", sex: "m", role: "vendor", elder: true },
   { id: "Male_Adult_04", sex: "m", role: "vendor" },
+  { id: "Male_Adult_17", sex: "m", role: "vendor" },
   { id: "Female_Adult_03", sex: "f", role: "shopper" },
   { id: "Female_Adult_05", sex: "f", role: "shopper" },
   { id: "Male_Adult_07", sex: "m", role: "shopper" },
@@ -203,8 +204,10 @@ export class PeopleLibrary {
 
   /** Load the cast (subset on low quality) and every clip they need. */
   async load(onProgress?: (p: number) => void): Promise<void> {
-    const everyday = ROSTER.filter((a) => a.role !== "figure");
-    const cast = [...ROSTER.filter((a) => a.role === "figure"), ...(this.quality === "low" ? everyday.slice(0, 8) : everyday)];
+    // Keep four distinct walkers, including the child, even on mobile. Taking
+    // the first eight entries previously gave the family two repeated adults.
+    const mobileWalkers = ["Female_Adult_05", "Male_Child_01", "Female_Adult_03", "Male_Adult_07"];
+    const cast = ROSTER.filter((a) => this.quality !== "low" || a.role !== "shopper" || mobileWalkers.includes(a.id));
     const clipNames = new Set<string>(FIGURE_CLIPS);
     for (const a of cast) for (const list of Object.values(CLIPS[a.sex])) list.forEach((c) => clipNames.add(c));
     const total = cast.length + clipNames.size;

@@ -10,8 +10,8 @@ The produce, stalls and architecture are procedural (Three.js). For realism the 
 assets, all free for commercial use. The procedural fallbacks keep it working if any asset fails:
 
 - **People** — realistic rigged humans and motion capture from Microsoft Rocketbox (MIT): vendors,
-  shoppers (couples, a mother and child), chatting locals. Walk speed drives the gait phase (no foot
-  sliding), people turn with stepping feet, browse crates, talk to vendors and look at you.
+  shoppers, families and chatting locals. Foot placement, contact shadows, footsteps and bag motion
+  follow the gait. Shoppers browse crates, take turns talking to vendors and step aside at the counter.
 - **Historical figures** — Omar Khayyam (seated on the pool rim), Avicenna (by the herbs) and Rhazes
   (by the fruit) in period costume (robe, cloak, turban) generated on top of their skeletons. Click one:
   he turns to you and recites (verse card, read aloud when the browser has a Persian or English voice).
@@ -42,6 +42,18 @@ npm run serve        # http://localhost:8080  (shop from .env → VITE_APP_SAMPL
 
 Dev-only helpers: `?market-demo` shows every 3D model with a demo catalog, `?market-nointro` skips the drone intro.
 
+## Exploring and shopping
+
+- Drag to look around. Click or tap the paving to walk around the pool and planters, or use WASD,
+  the arrow keys or the touch joystick. The browser's reduced-motion preference skips camera journeys.
+- Pick a stall sign or a category along the bottom. Select a crate or a product in the strip to inspect it.
+  Drag the model, zoom with a wheel or pinch, or choose a shop photo. Tap the photo to return to 3D.
+- Quantity controls use product and variant limits. Weight products with fractional ordering enabled
+  accept up to three decimal places. The full product page handles custom options and subscriptions.
+- Press Escape to return from a photo, close a panel or leave a stall. Sound starts after interaction.
+
+Run `npx vitest run components/market3d` for the walking routes and simulated basket responses.
+
 ## What is where
 
 | Area | Path |
@@ -53,10 +65,11 @@ Dev-only helpers: `?market-demo` shows every 3D model with a demo catalog, `?mar
 | Studio turntable for inspected products | `components/market3d/engine/Showcase.ts` |
 | ~50 procedural fruit / vegetable / herb models | `components/market3d/engine/produce/{fruits,veggies,parts}.ts` |
 | Product → model matching (English + Persian keywords, `3d:kind-variant` tag override) | `components/market3d/engine/produce/catalog.ts` |
-| Stalls, crates, piles, price tags | `components/market3d/engine/market/{stall,crate}.ts` |
+| Stalls, crates, textile motion, brasswork and signs | `components/market3d/engine/market/{stall,crate,stallCloth,stallBrass,stallSigns}.ts` |
+| Paths around the pool, planters and people | `components/market3d/engine/market/walkway.ts` |
 | Sky, sun, plaza, festoon lights | `components/market3d/engine/market/environment.ts` |
-| Persian bazaar: arcades, tiles, portal + calligraphy, dome, minarets, pool, cypresses, carpets, lanterns | `components/market3d/engine/market/persian.ts` |
-| Realistic people: asset library, motion-capture person, period costume | `components/market3d/engine/people/{library,person,costume,pack}.ts` |
+| Arcades, orsi windows, tiles, windcatchers, pool, cypresses, carpets and lanterns | `components/market3d/engine/market/{persian,gallery}.ts` |
+| Rigged people, expressions, period costume, shopping bags and shadows | `components/market3d/engine/people/{library,person,expression,costume,groceryBag,contactShadows}.ts` |
 | Crowd behaviour (paths, avoidance, browsing, conversations, historical figures) | `components/market3d/engine/people/crowd.ts` |
 | Procedural fallback people | `components/market3d/engine/people/characters.ts` |
 | Historical figures and their verses | `components/market3d/data/figures.ts` |
@@ -79,13 +92,16 @@ tag such as `3d:apple-green`, `3d:herbs-mint` or `3d:pumpkin`.
 
 ## Deploy as a Selldone Layout
 
-`manifest.json` → package `fresh-market-3d-storefront`, version `1.0.0`. The build emits the Layout contract
-(`dist/app/shop.js`, `dist/app/shop.css`, `dist/app/js/…`).
+For this repository, `layout.identity.json` pins `fresh-market-3d-storefront` to Layout 35.
+Choose a new `manifest.json` version before building. A fork for a different shop should have its
+own package identity. The build emits `dist/app/shop.js`, `dist/app/shop.css` and relative chunks.
 
 ```bash
-npm install -g selldone-cli
-selldone            # signs in (browser), builds, packages and uploads a new Layout version
+npm run layout:release  # production build, post-build checks and validated dist.zip
+# Review, commit and push the matching source before the interactive upload.
+npm run layout:deploy -- fields  # uses the installed selldone-cli 1.0.16
 ```
 
-Then pick the layout for the shop in **Dashboard → Settings → Domains & Home → Default layout**
-(or through the Selldone MCP `shops.layout.set`). Bump `manifest.version` for every release.
+Verify the version in the developer panel and the shop's selected layout under
+**Dashboard → Settings → Domains & Home → Default layout**. Check the release URLs served by the
+shop against the local JavaScript, CSS and a lazy chunk. An accepted upload can still be in beta.

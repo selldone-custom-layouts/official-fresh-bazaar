@@ -11,7 +11,7 @@ import {
   MathUtils,
   Mesh,
   MeshBasicMaterial,
-  PCFSoftShadowMap,
+  PCFShadowMap,
   PerspectiveCamera,
   PlaneGeometry,
   PMREMGenerator,
@@ -44,7 +44,8 @@ export class Showcase {
   private pinch = 0;
   private pointers = new Map<number, { x: number; y: number }>();
   private appear = 0;
-  private fly: { t: number; done: () => void } | null = null;
+  private reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  private lastDragTime = 0;
   private envTex: any;
   private last = performance.now();
 
@@ -55,7 +56,7 @@ export class Showcase {
     this.renderer.toneMapping = ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = PCFSoftShadowMap;
+    this.renderer.shadowMap.type = PCFShadowMap;
     this.renderer.setClearColor(0x000000, 0);
     const el = this.renderer.domElement;
     el.style.width = "100%";
@@ -65,9 +66,11 @@ export class Showcase {
     container.appendChild(el);
 
     const pmrem = new PMREMGenerator(this.renderer);
-    this.envTex = pmrem.fromScene(new RoomEnvironment(), 0.03).texture;
+    const room = new RoomEnvironment();
+    this.envTex = pmrem.fromScene(room, 0.03);
+    room.dispose();
     pmrem.dispose();
-    this.scene.environment = this.envTex;
+    this.scene.environment = this.envTex.texture;
     (this.scene as any).environmentIntensity = 0.85;
 
     const key = new DirectionalLight(new Color("#fff1dc"), 2.6);
@@ -143,7 +146,6 @@ export class Showcase {
     this.yawVel = 0;
     this.auto = true;
     this.appear = 0;
-    this.fly = null;
     this.holder.scale.setScalar(1);
     this.holder.position.set(0, 0, 0);
     this.start();
@@ -158,11 +160,6 @@ export class Showcase {
     const h = 2 * Math.atan(Math.tan(v / 2) * Math.min(1, this.camera.aspect));
     const eff = Math.min(v, h);
     return (this.radius / Math.sin(eff / 2)) * 1.55;
-  }
-
-  /** Shrink & fly the product towards the top-right (cart) corner. */
-  flyToCart(done: () => void) {
-    this.fly = { t: 0, done };
   }
 
   private start() {
@@ -183,40 +180,29 @@ export class Showcase {
 
   stop() {
     this.running = false;
+    this.pointers.clear();
+    this.drag = null;
     cancelAnimationFrame(this.raf);
   }
 
   private tick(dt: number) {
-    this.appear = Math.min(1, this.appear + dt * 2.2);
+    const reduced = this.reduceMotion.matches;
+    this.appear = reduced ? 1 : Math.min(1, this.appear + dt * 2.2);
     const pop = 1 - Math.pow(1 - this.appear, 3);
-    if (this.auto && !this.drag) this.yaw += dt * 0.32;
-    else if (!this.drag) {
-      this.yaw += this.yawVel;
-      this.yawVel *= Math.pow(0.02, dt);
-      if (Math.abs(this.yawVel) < 0.0004) this.auto = true;
-    }
-    this.dist = MathUtils.lerp(this.dist, this.targetDist, Math.min(1, dt * 6));
-    this.spin.rotation.y = this.yaw;
-    this.spin.position.y = Math.sin(performance.now() / 900) * 0.004 * this.baseDist;
-    const s = 0.6 + 0.4 * pop;
-    this.holder.scale.setScalar(s);
-    if (this.fly) {
-      this.fly.t += dt / 0.6;
-      const k = Math.min(1, this.fly.t);
-      const e = k * k;
-      this.holder.scale.setScalar(s * (1 - e * 0.85));
-      // move to the upper-right of the view
-      const right = new Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0);
-      const up = new Vector3().setFromMatrixColumn(this.camera.matrixWorld, 1);
-      this.holder.position.copy(right.multiplyScalar(e * this.baseDist * 0.9)).add(up.multiplyScalar(e * this.baseDist * 0.55));
-      if (k >= 1) {
-        const done = this.fly.done;
-        this.fly = null;
-        done();
+    if (!reduced && !this.drag) {
+      if (this.auto) this.yaw += dt * 0.24;
+      else {
+        const decay = Math.exp(-5.4 * dt);
+        this.yaw += this.yawVel * (1 - decay) / 5.4;
+        this.yawVel *= decay;
       }
     }
+    this.dist = reduced ? this.targetDist : MathUtils.damp(this.dist, this.targetDist, 8, dt);
+    this.spin.rotation.y = this.yaw;
+    const s = 0.6 + 0.4 * pop;
+    this.holder.scale.setScalar(s);
     const cp = Math.cos(this.pitch);
-    this.camera.position.set(Math.sin(0) * cp * this.dist, this.center.y + Math.sin(this.pitch) * this.dist, Math.cos(0) * cp * this.dist);
+    this.camera.position.set(0, this.center.y + Math.sin(this.pitch) * this.dist, cp * this.dist);
     this.camera.lookAt(this.center);
     this.camera.near = this.dist / 50;
     this.camera.far = this.dist * 20;
@@ -232,6 +218,8 @@ export class Showcase {
     }
     this.drag = { x: e.clientX, y: e.clientY };
     this.auto = false;
+    this.yawVel = 0;
+    this.lastDragTime = e.timeStamp;
   };
 
   private moveH = (e: PointerEvent) => {
@@ -248,13 +236,15 @@ export class Showcase {
     const dy = e.clientY - this.drag.y;
     this.drag = { x: e.clientX, y: e.clientY };
     this.yaw += dx * 0.01;
-    this.yawVel = dx * 0.01;
+    this.yawVel = MathUtils.clamp(dx * 5 / Math.max(8, e.timeStamp - this.lastDragTime), -3.2, 3.2);
+    this.lastDragTime = e.timeStamp;
     this.pitch = MathUtils.clamp(this.pitch + dy * 0.006, -0.2, 1.2);
   };
 
   private up = (e: PointerEvent) => {
     this.pointers.delete(e.pointerId);
-    if (this.pointers.size === 0) this.drag = null;
+    this.drag = this.pointers.values().next().value ?? null;
+    if (e.timeStamp - this.lastDragTime > 60 || this.drag) this.yawVel = 0;
   };
 
   private wheel = (e: WheelEvent) => {

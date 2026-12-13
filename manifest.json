@@ -3,8 +3,8 @@
   "deploy_path": "",
   "package": "fresh-market-3d-storefront",
   "name": "Fresh Market 3D — Open-air Market",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "storefront": true,
   "backoffice": false,
-  "description": "A walkable, photoreal 3D open-air market for Selldone. Every category is a stall and every product a crate of procedurally modelled produce; shoppers inspect products in a studio turntable and add them to the real Selldone basket. Works on any shop."
+  "description": "Explore a Persian courtyard market with animated shoppers and merchants. Walk to a stall, browse the live catalog, rotate 3D produce, view product photos and add items to your Selldone basket."
 }

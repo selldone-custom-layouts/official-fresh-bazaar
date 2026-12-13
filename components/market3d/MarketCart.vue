@@ -5,15 +5,16 @@
 <template>
   <transition name="fm-cart">
     <div v-if="modelValue" class="fm-cart-wrap" @click.self="$emit('update:modelValue', false)">
-      <aside class="fm-cart" :class="{ rtl }" role="dialog" :aria-label="T('basket')">
+      <aside v-dialog-focus class="fm-cart" :class="{ rtl }" role="dialog" aria-modal="true" :aria-label="T('basket')">
         <header class="fm-cart__head">
-          <div class="fm-cart__title">🧺 {{ T("basket") }}</div>
+          <div class="fm-cart__title">{{ T("basket") }}</div>
           <button class="fm-cart__close" :aria-label="T('close')" @click="$emit('update:modelValue', false)">✕</button>
         </header>
 
         <div v-if="!items.length" class="fm-cart__empty">
-          <div class="fm-cart__empty-icon">🍎🥕🍋</div>
+          <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h16l-2 10H6L4 10ZM8 10l4-7 4 7m-6 4v2m4-2v2"/></svg>
           {{ T("empty_basket") }}
+          <button class="fm-cart__checkout" @click="$emit('update:modelValue', false)">{{ T("back") }}</button>
         </div>
 
         <ul v-else class="fm-cart__list">
@@ -22,12 +23,17 @@
             <div class="fm-cart__info">
               <div class="fm-cart__name">{{ it.item.product ? it.item.product.title : "#" + it.item.product_id }}</div>
               <div v-if="variantLabel(it.item.variant)" class="fm-cart__variant">{{ variantLabel(it.item.variant) }}</div>
+              <div v-if="it.item.product?.unit" class="fm-cart__variant">{{ it.item.count }} {{ it.item.product.unit }}</div>
               <u-price :amount="lineTotal(it.item)" class="fm-cart__price"></u-price>
             </div>
             <div class="fm-cart__stepper">
-              <button :disabled="busy === it.item.id" @click="setCount(it.item, it.item.count - 1)">−</button>
+              <button
+                :disabled="busy !== null"
+                :aria-label="(it.remove ? T('remove') : T('decrease')) + ' ' + it.item.product?.title"
+                @click="setCount(it.item, it.remove ? 0 : it.limits.move(Number(it.item.count), -1))"
+              >{{ it.remove ? '×' : '−' }}</button>
               <span>{{ it.item.count }}</span>
-              <button :disabled="busy === it.item.id" @click="setCount(it.item, it.item.count + 1)">+</button>
+              <button :disabled="busy !== null || it.item.count >= it.limits.max" :aria-label="T('increase') + ' ' + it.item.product?.title" @click="setCount(it.item, it.limits.move(Number(it.item.count), 1))">+</button>
             </div>
           </li>
         </ul>
@@ -37,7 +43,7 @@
             <span>{{ T("total") }}</span>
             <u-price :amount="total"></u-price>
           </div>
-          <button class="fm-cart__checkout" @click="checkout">{{ T("checkout") }} ›</button>
+          <button class="fm-cart__checkout" :disabled="busy !== null" @click="checkout">{{ T("checkout") }} ›</button>
         </footer>
       </aside>
     </div>
@@ -46,6 +52,8 @@
 
 <script lang="ts">
 import { marketT } from "./i18n";
+import { dialogFocus } from "./dialogFocus";
+import { quantityLimits } from "./data/quantity";
 import CurrencyMixin from "@selldone/components-vue/mixin/currency/CurrencyMixin.ts";
 import ProductMixin from "@selldone/components-vue/mixin/product/ProductMixin.ts";
 import AuthMixin from "@selldone/components-vue/mixin/auth/AuthMixin.ts";
@@ -53,6 +61,7 @@ import { ShopOptionsHelper } from "@selldone/core-js/helper/shop/ShopOptionsHelp
 
 export default {
   name: "MarketCart",
+  directives: { dialogFocus },
   mixins: [CurrencyMixin, ProductMixin, AuthMixin],
   inject: ["$shop"],
   props: { modelValue: Boolean, rtl: Boolean, locale: String },
@@ -64,7 +73,10 @@ export default {
     },
     items(): any[] {
       const out: any[] = [];
-      this.baskets.forEach((b: any) => b.items.forEach((item: any) => out.push({ basket: b, item })));
+      this.baskets.forEach((b: any) => b.items.forEach((item: any) => {
+        const limits = quantityLimits(item.product || {}, item.vendor_product || item.variant);
+        out.push({ basket: b, item, limits, remove: item.count <= limits.stepMin || limits.max < limits.min });
+      }));
       return out;
     },
     total(): number {
@@ -93,6 +105,7 @@ export default {
       return ((item.price || 0) - (item.dis || 0)) * item.count;
     },
     setCount(item: any, count: number) {
+      if (this.busy !== null) return;
       if (!this.USER() && !ShopOptionsHelper.HasGuestCheckout(this.getShop())) {
         this.NeedLogin();
         return;
@@ -103,7 +116,7 @@ export default {
         this.RemoveFromBasket(item.product_id, item.variant_id || null, done, done);
         return;
       }
-      this.AddToBasket(this.$shop.name, item.product || { id: item.product_id }, item.variant || null, count, done, done, item.preferences || null, item.vendor_product || null);
+      this.AddToBasket(this.$shop.name, item.product || { id: item.product_id }, item.variant || null, count, done, done, item.preferences || null, item.vendor_product || null, item.subscription_price || null);
     },
     checkout() {
       const type = this.baskets[0]?.type || "PHYSICAL";
@@ -163,10 +176,9 @@ export default {
   color: #7a5a3a;
   line-height: 1.6;
 }
-.fm-cart__empty-icon {
-  font-size: 34px;
-  margin-bottom: 10px;
-}
+.fm-cart__empty svg { display: block; margin: 0 auto 15px; }
+.fm-cart__empty button { margin-top: 24px; }
+.fm-cart button:disabled { opacity: 0.55; cursor: default; }
 .fm-cart__list {
   list-style: none;
   margin: 0;
@@ -252,6 +264,9 @@ export default {
   font-size: 17px;
   cursor: pointer;
   box-shadow: 0 10px 24px rgba(35, 122, 66, 0.35);
+}
+.fm-cart-leave-active {
+  pointer-events: none;
 }
 .fm-cart-enter-active,
 .fm-cart-leave-active {

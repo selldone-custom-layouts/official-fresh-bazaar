@@ -1,12 +1,7 @@
-<p align="center">
-  <img src="docs/screenshots/hero.jpg" alt="Left: the bazaar as it renders live in your browser today. Right: the same frame as a photograph, the goal of this project." width="100%">
-</p>
-
 <h1 align="center">Old Bazaar 3D</h1>
 
 <p align="center">
-  <b>A traditional Persian bazaar you can walk through, and a real shop you can buy from.</b><br>
-  Every crate is a live product of a Selldone store: pick it up, add it to the basket, pay.<br>
+  <b>Walk through a Persian courtyard market and shop from the stalls.</b><br>
   A custom Selldone Layout built on the official <a href="https://github.com/selldone/storefront">selldone/storefront</a>.
 </p>
 
@@ -31,77 +26,74 @@
   <a href="https://github.com/selldone-custom-layouts">All Selldone custom layouts</a>
 </p>
 
----
-
-## Today → the goal
-
-The picture above is the whole idea of this project.
-
-- **Left, today:** what runs in your browser right now. A real-time 3D scene: three.js, a photographed HDR sky, photo-scanned materials and produce, motion-captured people, all at 60 frames a second on an ordinary laptop or phone.
-- **Right, the goal:** the very same frame re-imagined by an image model as a photograph of a real bazaar. Same arches, same stalls, same people, same light — only real.
-
-**How far can AI and 3D engines go, and how fast, until the bazaar on the left *is* the bazaar on the right?**
-We rebuild the scene with every new AI model, Claude and Codex, and keep each result. The gap between the two halves is the benchmark.
-
-## This is a real shop
-
-<table>
-<tr>
-<td width="50%"><img src="docs/screenshots/stall.jpg" alt="A stall: real products from the shop in wooden crates, with chalkboard prices"></td>
-<td width="50%"><img src="docs/screenshots/ui-product.jpg" alt="Inspecting a product: photo-scanned model, live price, stock and Add to basket"></td>
-</tr>
-</table>
-
-**[bazaar.bigmart.me](https://bazaar.bigmart.me)** is a working Selldone store, *Fresh Bazaar*, and this Layout is its storefront.
-
-- **Nothing is hard-coded.** Categories become stalls; every product becomes a crate of produce. Titles, photos, prices, discounts, units, stock, variants, descriptions, specifications, reviews: all are loaded live from the shop.
-- **Everything works.** Click a crate to turn the product on a studio turntable and read everything the shop knows about it. Add it to the real basket, check out and pay with the shop's payment methods. Your orders and account work as in any Selldone store.
-- **Any shop can wear it.** Point the Layout at your own Selldone shop and the bazaar rebuilds itself from your catalogue. Grocery and food shops look best, because every fruit, vegetable and herb has a 3D model, but any shop works.
-
-## An ongoing experiment with AI
-
-This is not a finished product. It is an **ongoing project**. Each time a new AI model ships, we sit it down in front of this repository and ask it to make the bazaar more real, then keep what it builds.
-
-| Round | What the models added |
-| --- | --- |
-| The first walk | A walkable courtyard of brick arcades, a stall per category, a crate per product, live prices, a basket that is the shop's real basket |
-| People | Microsoft Rocketbox avatars with motion capture: stride-matched walking, steering crowds, conversations, eye contact |
-| History | Khayyam, Avicenna and Rhazes, who recite when you click them: in English, with the Persian original beneath |
-| Water and light | A mirror pool with ring waves, droplet streams on true ballistic arcs and moving caustics; an HDR sky, a physically sized sun, soft shadows |
-| Craft | Haft-rang tilework generated tile by tile, a bazaar gate with a muqarnas half-dome built tier by tier, a tiled inscription bearing the shop's name in raised glaze |
-| Dress | The figures re-dressed in Seljuk-era Persian silk (pearl roundels, termeh, tiraz bands), fitted to the body, with period hats |
-| *Next* | *Whatever the next model can do. The right half of the picture is the brief.* |
-
-How the rounds are run, and how to compare them, is in the wiki: **[The AI experiment](https://github.com/selldone-custom-layouts/official-fresh-bazaar/wiki/The-AI-Experiment)**.
-
-## Inside the bazaar
-
-<table>
-<tr>
-<td width="50%"><img src="docs/screenshots/gate.jpg" alt="The bazaar gate: a tiled pishtaq with a muqarnas half-dome and the shop's name in a tile inscription"></td>
-<td width="50%"><img src="docs/screenshots/pool.jpg" alt="The courtyard pool: stone rim, mirror water, fountain streams and pots of geraniums"></td>
-</tr>
-<tr>
-<td width="50%"><img src="docs/screenshots/khayyam.jpg" alt="Omar Khayyam by the pool in an indigo silk qaba and a felt kolah"></td>
-<td width="50%"><img src="docs/screenshots/avicenna.jpg" alt="Avicenna by the herbs stall in green termeh and a Seljuk sharbush"></td>
-</tr>
-</table>
-
-| Part | What you see |
-| --- | --- |
-| Arrival | A drone shot sweeps down into the courtyard, over a soundscape of the fountain, the crowd's murmur and a santur in the Shur mode |
-| The gate | A tiled pishtaq: a tile inscription with the shop's name in raised white glaze, islimi spandrels, twisted colonnettes, a muqarnas half-dome closing in a sunburst, and a studded walnut door with its two knockers |
-| Architecture | Brick arcades with haft-rang tile frames, bazaar domes with skylights and Yazd windcatchers: a market, not a monument |
-| The pool | An octagonal dressed-stone howz with mirror water, ring waves, foam, caustics on turquoise tile, goldfish, and clay pots of geraniums on the rim |
-| Stalls | One per category, with the category's image on the sign, awnings, string lights, copper pots, brass trays and wicker baskets |
-| Produce | Photo-scanned apples, lemons, limes, kiwis, pomegranates, avocados, onions, ginger and sweet potatoes; about forty more kinds modelled procedurally; any other product appears as a labelled package with its own photo |
-| People | Real people with real motion: vendors greet you and follow you with their eyes, shoppers browse and talk, a mother walks with her child |
-| Historical figures | Khayyam, Avicenna and Rhazes in fitted Persian silk, with quatrains and sayings in English and Persian, read aloud |
-| Moving around | Drag to look; WASD or the on-screen joystick to walk; the stall bar to jump between categories; the classic list view one tap away |
-
 <p align="center">
-  <img src="docs/screenshots/ui-verse.jpg" alt="Khayyam recites a quatrain: English with the Persian original beneath" width="420">
+  <img src="docs/screenshots/hero.jpg" alt="An earlier in-browser bazaar render on the left and a photorealistic concept for the same view on the right" width="100%">
+  <br><em>Left — an earlier milestone rendered in the browser. Right — an AI-generated image of the same view, our visual goal.</em>
 </p>
+
+[Fresh Bazaar](https://bazaar.bigmart.me) is the live Selldone shop behind this experiment. The features below describe the source in this repository. The shop may be running a different Layout version.
+
+## Walk through the market
+
+Tap a clear spot on the paving to walk there. The route curves around the pool and planters and takes nearby people into account. To reach a particular merchant, choose a sign or a category in the strip along the bottom.
+
+| Action | Controls |
+| --- | --- |
+| Look around | Drag across the scene. Turn with **Q / E** or **← / →**. |
+| Walk | Use **W / S** or **↑ / ↓** to move forward or back, **A / D** to sidestep, or the touch joystick. Hold **Shift** to move faster. |
+| Inspect an item | Choose a crate or its entry in the product strip. The strip stays available when someone walks in front of the counter. |
+| See the details | Drag the 3D model to rotate it. Zoom with the wheel or a pinch. When a photo gallery is available, choose a photo and tap it again to return to 3D. |
+| Go back | **Esc** dismisses the active photo, panel or verse card. At a stall, press **Esc** or select the stall name at the top to return to the courtyard. |
+| Browse the classic shop | Select the shop name or open `/shop`. This is also the fallback when WebGL is unavailable. |
+
+The controls support Persian and English, including right-to-left layouts. Keyboard users can move through the category and product buttons with **Tab**. The browser's reduced-motion setting skips camera journeys and disables automatic product rotation.
+
+## From crate to basket
+
+The storefront loads the shop's catalogue through the Selldone Storefront SDK. Top-level categories become stalls. Large categories can span adjacent counters. Each crate links to a product, with its price, unit and availability drawn from the shop.
+
+1. Choose an available variant and quantity. The controls respect stock and order limits. For products sold by fractional weight, you can type up to three decimal places. Kilogram and pound buttons adjust by a quarter unit.
+2. Add the item or update its existing basket line. The confirmation appears when the returned basket matches the product, variant and quantity. A second click while the request is pending does not submit another change.
+3. Review quantities and variants in the basket drawer. Checkout opens the standard Selldone basket page. Products that need additional choices, including services, subscriptions and vendor offers, open the full product page.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/stall.jpg" alt="Earlier stall with wooden crates and chalkboard prices"></td>
+<td width="50%"><img src="docs/screenshots/ui-product.jpg" alt="Earlier product inspection panel beside the 3D model"></td>
+</tr>
+</table>
+<p align="center"><em>Earlier milestone — the stall and product inspection view before the new signs and product strip.</em></p>
+
+## Inside the courtyard
+
+**People.** A parent slows down when a child falls behind. Shoppers look over nearby crates, ask the merchant a question, then follow the reply back to the produce. As you approach a stall, customers make room at the counter. Motion capture drives the gait. Foot placement and contact shadows follow the paving, and the loaded canvas bags swing with each stride. Blinks, glances and small facial movements accompany the conversations.
+
+**The stalls.** Striped cloth and scalloped awnings move in the breeze. Look for enamel merchant signs, a hanging two-pan balance and chased copper plates. The wooden crates hold varied piles of fruit, with smaller produce in punnets. Photo scans supply apples, lemons, limes, kiwis, pomegranates, avocados, onions, ginger and sweet potatoes. Other produce uses procedural models. Unmatched items use a package with the product photo.
+
+**Architecture and light.** Recessed *orsi* windows catch the light behind wooden balustrades. A tiled *pishtaq* frames the gate, with a tiered *muqarnas* half-dome above the doors. Warm afternoon light crosses the herringbone brickwork and the octagonal pool. Look below the fountain for goldfish and shifting patterns of light on turquoise tiles.
+
+**Sound and poetry.** Sound starts after you interact with the market. Turn beside the fountain to hear the water move across the stereo field. Footsteps follow the distance you walk, with a crowd murmur near the stalls and a santur melody in Shur. Select Khayyam seated at the pool, Avicenna by the herbs or Rhazes by the fruit to open a bilingual verse or saying. Where the browser has a suitable voice, the surrounding sound softens during narration.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/gate.jpg" alt="Tiled bazaar gate and shop name above the entrance"></td>
+<td width="50%"><img src="docs/screenshots/pool.jpg" alt="Octagonal courtyard pool with a fountain and geraniums"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/khayyam.jpg" alt="Earlier depiction of Khayyam standing in a felt hat"></td>
+<td width="50%"><img src="docs/screenshots/avicenna.jpg" alt="Avicenna in green termeh beside the herbs stall"></td>
+</tr>
+</table>
+<p align="center">
+  <img src="docs/screenshots/ui-verse.jpg" alt="Bilingual quatrain on an earlier verse card" width="420">
+  <br><em>Earlier milestone — the gate, pool, scholars and verse card. In this source Khayyam sits on the rim in a wrapped turban.</em>
+</p>
+
+## The AI experiment
+
+How close can a browser-rendered market come to the image on the right while someone is walking through it and shopping? Each round with Claude Code and Codex explores part of that question. Earlier rounds built the courtyard, live shopping, characters, historical costumes and water. This round follows the interactions between them, from a shopper stepping aside to the sound of a foot landing on brick.
+
+Rendering quality adapts to the device. Lower settings use a smaller cast and skip the pool's mirror pass. For the comparison method and project history, see [The AI experiment](https://github.com/selldone-custom-layouts/official-fresh-bazaar/wiki/The-AI-Experiment).
 
 ## Use it on your shop
 
@@ -116,41 +108,55 @@ How the rounds are run, and how to compare them, is in the wiki: **[The AI exper
 | [The AI experiment](https://github.com/selldone-custom-layouts/official-fresh-bazaar/wiki/The-AI-Experiment) | Why this project exists, and how each model round is run |
 | [Troubleshooting](https://github.com/selldone-custom-layouts/official-fresh-bazaar/wiki/Troubleshooting) | Performance, a blank page, an old version showing |
 
-## For developers
+## Run locally
+
+Use Git with submodule support, Node.js 22.12 or newer and npm. Clone the pinned Selldone modules along with the project.
 
 ```bash
-git clone https://github.com/selldone-custom-layouts/official-fresh-bazaar.git
+git clone --recurse-submodules https://github.com/selldone-custom-layouts/official-fresh-bazaar.git
 cd official-fresh-bazaar
-npm install
-npm run serve          # dev server; the shop comes from .env (VITE_APP_SAMPLE_SHOP_NAME)
+npm ci --force
+npm run serve
 ```
 
-Dev-only helpers: `?market-nointro` skips the drone shot; `?market-demo` opens a showroom of every 3D model.
+Open [localhost:8080](http://localhost:8080/). The development shop comes from `VITE_APP_SAMPLE_SHOP_NAME` in `.env`. Use a test shop for basket changes. Vite exposes `VITE_*` values to the browser, so keep credentials out of these settings.
+
+- [Skip the opening camera flight](http://localhost:8080/?market-nointro) to start in the courtyard.
+- [Open the development model gallery](http://localhost:8080/?market-demo&market-nointro) to check produce models against the demo catalogue.
+- [Open the classic catalogue](http://localhost:8080/shop) to compare the same shop's product details and prices.
+
+## Check the changes
+
+```bash
+npx vitest run components/market3d
+```
+
+The [walking tests](components/market3d/engine/market/walkway.test.ts) sample paths around the pool, planters and people. The [product panel tests](components/market3d/MarketProductPanel.test.ts) simulate basket replies, including stock changes, duplicate clicks, variant selection and fractional quantities.
+
+For a browser check, visit a stall on desktop and a narrow touch screen. Open an item with a gallery from a crate and from the strip, switch between the photo and model, then check a basket update in the test shop. Repeat in Persian with reduced motion enabled.
 
 ## Where things are
 
-| Part | Files |
+The market uses the existing Vue 3 router, store and Selldone SDKs. It replaces the home view for shop and landing homes. A configured landing page remains available at `/home`. Account, orders, checkout and payment use the standard Storefront routes.
+
+| Area | Source |
 | --- | --- |
-| The bazaar page: HUD, loader, verse card, inspection, basket drawer | `pages/market/StorefrontPageMarket3D.vue` |
-| Product panel, basket drawer, joystick | `components/market3d/MarketProductPanel.vue`, `MarketCart.vue`, `MarketJoystick.vue` |
-| Catalogue from the shop (every product, paged) | `components/market3d/data/marketCatalog.ts` |
-| Historical figures, dress, verses and sayings | `components/market3d/data/figures.ts` |
-| Engine: renderer, post-processing, walking, picking, dynamic resolution | `components/market3d/engine/MarketEngine.ts` |
-| Architecture, the gate, tilework | `components/market3d/engine/market/{persian,portal,tilework,arch}.ts` |
-| The pool: water, streams, caustics, stone rim, geraniums | `components/market3d/engine/market/fountain.ts` |
-| Sky, sun, plaza, string lights | `components/market3d/engine/market/environment.ts` |
-| Produce models and product → model matching | `components/market3d/engine/produce/` |
-| People: avatars, motion capture, re-dressing, crowd behaviour | `components/market3d/engine/people/` |
-| Asset pipeline (avatars, animations, scans) | `catalog/people-pipeline/` |
-| Real product and category photos for the demo shop (cutout + shared studio backdrop) | [`catalog/real-photos/`](catalog/real-photos/README.md) |
-| Engineering notes | [`FRESH-MARKET-3D.md`](FRESH-MARKET-3D.md) |
+| Market page, navigation strip, verse cards and loading states | [StorefrontPageMarket3D.vue](pages/market/StorefrontPageMarket3D.vue) |
+| Product inspection, quantity rules and basket | [MarketProductPanel.vue](components/market3d/MarketProductPanel.vue), [quantity.ts](components/market3d/data/quantity.ts), [MarketCart.vue](components/market3d/MarketCart.vue) |
+| Catalogue loading and product matching | [marketCatalog.ts](components/market3d/data/marketCatalog.ts), [produce/catalog.ts](components/market3d/engine/produce/catalog.ts) |
+| Rendering, navigation and product rotation | [MarketEngine.ts](components/market3d/engine/MarketEngine.ts), [walkway.ts](components/market3d/engine/market/walkway.ts), [Showcase.ts](components/market3d/engine/Showcase.ts) |
+| Architecture, courtyard, stalls and crates | [market/](components/market3d/engine/market/) |
+| Rigging, facial animation, crowd behaviour and costumes | [people/](components/market3d/engine/people/), [figures.ts](components/market3d/data/figures.ts) |
+| Positional sound and music | [ambience.ts](components/market3d/engine/audio/ambience.ts) |
+| Asset conversion and demo photography | [people-pipeline/](catalog/people-pipeline/), [real-photos/](catalog/real-photos/README.md) |
+| Engineering notes | [FRESH-MARKET-3D.md](FRESH-MARKET-3D.md) |
 
 ## Credits
 
-- **Storefront:** built on [selldone/storefront](https://github.com/selldone/storefront) ([licence](LICENSE.md)). Selldone's original README is kept as [`README.selldone.md`](README.selldone.md).
-- **People and motion capture:** the [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) avatar library (MIT), see [`LICENSE-Rocketbox.txt`](components/market3d/assets/people/LICENSE-Rocketbox.txt).
-- **Photo-scanned produce, props, materials and the HDR sky:** [Poly Haven](https://polyhaven.com) (CC0), see [`CREDITS.txt`](components/market3d/assets/env/CREDITS.txt).
-- **Demo-shop product and category photos:** real photographs from Wikimedia Commons and Openverse (CC0, public domain, CC BY, CC BY-SA), see [`catalog/real-photos/CREDITS.md`](catalog/real-photos/CREDITS.md).
-- **Verses:** the Persian texts are classical and in the public domain; lines traditionally attributed to a figure are labelled as such, and the English renderings are our own.
-- **Everything else** (the architecture, tilework, gate, pool, produce, fabrics and soundscape) is generated in code at runtime.
-- **Built with** [Claude Code](https://claude.com/claude-code) and [Codex](https://openai.com/codex), one model generation at a time.
+- Old Bazaar 3D builds on [selldone/storefront](https://github.com/selldone/storefront). See the [licence](LICENSE.md) and [original README](README.selldone.md).
+- [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) provides the avatars and motion capture under the [MIT licence](components/market3d/assets/people/LICENSE-Rocketbox.txt).
+- [Poly Haven](https://polyhaven.com) provides the CC0 produce scans, props, materials and HDR sky. See the [asset credits](components/market3d/assets/env/CREDITS.txt).
+- The demo-shop product and category photographs come from Wikimedia Commons and Openverse. The [photo credits](catalog/real-photos/CREDITS.md) list each source and licence, including CC0, public domain, CC BY and CC BY-SA.
+- The classical Persian texts are in the public domain. The verse cards flag traditional attributions. The English renderings are our own.
+- The market generates the architecture, tilework, gate, pool, fabrics, additional produce and soundscape in code at runtime.
+- Built with [Claude Code](https://claude.com/claude-code) and [Codex](https://openai.com/codex).

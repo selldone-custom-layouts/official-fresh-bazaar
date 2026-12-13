@@ -291,7 +291,7 @@ export function buildEnvironment(scene: Scene, renderer: WebGLRenderer, o: EnvOp
   const hdrSun = EA?.hdr && EA.hdrSun ? EA.hdrSun : null;
   // with the HDR sky the sun keeps its captured height; its azimuth stays behind the visitor's right
   // shoulder at the entrance so the stalls are front-lit (the HDR is rotated to match)
-  const elevation = hdrSun ? MathUtils.clamp(MathUtils.radToDeg(Math.asin(hdrSun.y)), 22, 48) : 19;
+  const elevation = hdrSun ? MathUtils.clamp(MathUtils.radToDeg(Math.asin(hdrSun.y)), 37, 48) : 37;
   const azimuth = 32;
   const phi = MathUtils.degToRad(90 - elevation);
   const theta = MathUtils.degToRad(azimuth);
@@ -318,14 +318,16 @@ export function buildEnvironment(scene: Scene, renderer: WebGLRenderer, o: EnvOp
     const rot = MathUtils.degToRad(azimuth) - Math.atan2(hdrSun.x, hdrSun.z);
     // the directional light already carries the sun; the IBL keeps only a softened sun so glazed
     // tile and water don't mirror a second, blinding one
-    envRT = pmrem.fromEquirectangular(clippedSky(EA.hdr, 30));
+    const diffuseSky = clippedSky(EA.hdr, 30);
+    envRT = pmrem.fromEquirectangular(diffuseSky);
+    diffuseSky.dispose();
     scene.environment = envRT.texture;
-    (scene as any).environmentIntensity = 0.95;
+    scene.environmentIntensity = 1.35;
     (scene as any).environmentRotation?.set(0, rot, 0);
-    scene.background = clippedSky(EA.hdr, 6);
+    scene.background = clippedSky(EA.hdr, 2.4);
     (scene as any).backgroundRotation?.set(0, rot, 0);
-    (scene as any).backgroundIntensity = 0.82;
-    scene.fog = new Fog(new Color("#b9c2cc"), R + 30, R + 220);
+    scene.backgroundIntensity = 3.2;
+    scene.fog = new Fog(new Color("#f0d9b8"), R * 0.75, R + 67);
     group.add(sunDisc(sunDir));
   } else {
     envRT = pmrem.fromScene(skyScene, 0.02);
@@ -337,7 +339,7 @@ export function buildEnvironment(scene: Scene, renderer: WebGLRenderer, o: EnvOp
   }
   pmrem.dispose();
 
-  const sun = new DirectionalLight(new Color(hdrSun ? "#fff1dc" : "#ffd6a8"), hdrSun ? 2.9 : 2.7);
+  const sun = new DirectionalLight(new Color(hdrSun ? "#ffe5bf" : "#ffd6a8"), 3.05);
   sun.position.copy(sunDir).multiplyScalar(40);
   sun.target.position.set(0, 0, 0);
   sun.castShadow = o.shadows;
@@ -353,27 +355,29 @@ export function buildEnvironment(scene: Scene, renderer: WebGLRenderer, o: EnvOp
     sun.shadow.bias = -0.00025;
     sun.shadow.normalBias = 0.02;
     // a real sun is half a degree wide: soft penumbrae, and shade that still holds detail
-    sun.shadow.radius = 6;
-    (sun.shadow as any).intensity = 0.86;
+    sun.shadow.radius = Math.max(1.5, (0.035 * o.shadowMapSize) / (2 * s));
+    sun.shadow.intensity = 0.93;
   }
   group.add(sun, sun.target);
   // sky fill from above and warm bounce from the brick paving, so shaded corners never go black
-  const hemi = new HemisphereLight(new Color("#a9c8f0"), new Color("#8a6a48"), 0.55);
+  const hemi = new HemisphereLight(new Color("#d6e6ff"), new Color("#ffcf9c"), 1.14);
   group.add(hemi);
 
   // ── Ground
-  const cob = cobbleSet();
-  const tiles = (R + 2) / 1.05;
-  cob.map.repeat.set(tiles, tiles);
-  cob.normalMap.repeat.set(tiles, tiles);
-  cob.roughnessMap!.repeat.set(tiles, tiles);
+  const pavingRadius = R + (o.persian ? 4.7 : 2.2);
   const floorSet = EA?.sets.brick_floor;
-  const floorRep = ((R + 2.2) * 2) / 1.35; // one scan ≈ 1.35 m of herringbone brick paving
+  const floorRep = (pavingRadius * 2) / 1.35;
+  const cobblestones = () => {
+    const cob = cobbleSet();
+    const tiles = pavingRadius / 1.05;
+    for (const tex of [cob.map, cob.normalMap, cob.roughnessMap!]) tex.repeat.set(tiles, tiles);
+    return new MeshStandardMaterial({ map: cob.map, normalMap: cob.normalMap, roughnessMap: cob.roughnessMap, roughness: 1, normalScale: new Vector2(1.1, 1.1) });
+  };
   const plaza = new Mesh(
-    new CircleGeometry(R + 2.2, 96),
+    new CircleGeometry(pavingRadius, 96),
     floorSet
       ? pbr(floorSet, [floorRep, floorRep], { normalStrength: 1.15, aoStrength: 1 })
-      : new MeshStandardMaterial({ map: cob.map, normalMap: cob.normalMap, roughnessMap: cob.roughnessMap, roughness: 1, normalScale: new Vector2(1.1, 1.1) }),
+      : cobblestones(),
   );
   plaza.rotation.x = -Math.PI / 2;
   plaza.receiveShadow = true;
@@ -387,56 +391,7 @@ export function buildEnvironment(scene: Scene, renderer: WebGLRenderer, o: EnvOp
   curb.position.y = 0.012;
   curb.receiveShadow = true;
   group.add(curb);
-  const grassTex = grassTexture();
-  grassTex.repeat.set(40, 40);
-  const grass = new Mesh(new PlaneGeometry(400, 400, 1, 1), new MeshStandardMaterial({ map: grassTex, roughness: 1 }));
-  grass.rotation.x = -Math.PI / 2;
-  grass.position.y = -0.01;
-  grass.receiveShadow = true;
-  group.add(grass);
-
-  // ── Trees ring
-  const treeMat = new MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
-  const variants = [treeGeometry(11), treeGeometry(23, 1.15), treeGeometry(37, 0.9)];
-  const rng = new Rng(4242);
-  const tmpM = new Matrix4();
-  const q = new Quaternion();
-  const treeCount = o.quality === "low" ? 18 : 34;
-  const perVariant: Matrix4[][] = [[], [], []];
-  for (let i = 0; i < treeCount; i++) {
-    const a = (i / treeCount) * Math.PI * 2 + rng.range(-0.08, 0.08);
-    const rr = R + rng.range(5.5, 14);
-    q.setFromEuler(new Euler(0, rng.range(0, Math.PI * 2), 0));
-    const s = rng.range(0.85, 1.35);
-    tmpM.compose(new Vector3(Math.cos(a) * rr, 0, Math.sin(a) * rr), q, new Vector3(s, s, s));
-    perVariant[i % 3].push(tmpM.clone());
-  }
-  if (!o.persian) perVariant.forEach((list, vi) => {
-    const im = new InstancedMesh(variants[vi], treeMat, list.length);
-    list.forEach((m, i) => im.setMatrixAt(i, m));
-    im.castShadow = o.shadows;
-    im.receiveShadow = true;
-    group.add(im);
-  });
-
-  // distant hills
-  const hills = new Mesh(
-    (() => {
-      const g = new RingGeometry(R + 40, R + 160, 96, 6);
-      const pos = g.getAttribute("position");
-      for (let i = 0; i < pos.count; i++) {
-        const x = pos.getX(i), y = pos.getY(i);
-        const d = Math.hypot(x, y);
-        const h = (NOISE.fbm(x * 0.012, y * 0.012, 3, 4) * 0.5 + 0.5) * clamp((d - R - 40) / 60) * 11;
-        pos.setZ(i, h);
-      }
-      g.computeVertexNormals();
-      return g;
-    })(),
-    new MeshStandardMaterial({ color: "#5d6b3c", roughness: 1 }),
-  );
-  hills.rotation.x = -Math.PI / 2;
-  if (!o.persian) group.add(hills);
+  if (!o.persian) addLandscape(group, R, o);
 
   // ── Festoon lights criss-crossing the plaza between stall awnings
   const bulbs: InstancedMesh[] = [];
@@ -461,7 +416,10 @@ export function buildEnvironment(scene: Scene, renderer: WebGLRenderer, o: EnvOp
   const A = o.stallAnchors;
   const nA = A.length;
   if (nA >= 3) {
-    const lift = (v: Vector3) => v.clone().add(new Vector3(0, 2.7, 0));
+    // The upper wires terminate on masonry above the arcades.
+    const lift = (v: Vector3) => o.persian
+      ? new Vector3(v.x, 0, v.z).setLength(R + 3.28).setY(4.44)
+      : v.clone().add(new Vector3(0, 2.7, 0));
     const half = Math.max(1, Math.floor(nA / 2));
     for (let i = 0; i < nA; i++) {
       const j = (i + half) % nA;
@@ -528,18 +486,73 @@ export function buildEnvironment(scene: Scene, renderer: WebGLRenderer, o: EnvOp
 
   scene.add(group);
 
-  const bulbBase = 7;
   return {
     group,
     sun,
     hemi,
     sky,
     bulbs,
-    envDispose: () => envRT.dispose(),
+    envDispose: () => {
+      envRT.dispose();
+      if (scene.background instanceof DataTexture) scene.background.dispose();
+    },
     update: (t: number) => {
       bulbMat.emissiveIntensity = 3.6 + Math.sin(t * 1.7) * 0.25;
     },
   };
+}
+
+function addLandscape(group: Group, R: number, o: EnvOptions) {
+  const grassTex = grassTexture();
+  grassTex.repeat.set(40, 40);
+  const grass = new Mesh(new PlaneGeometry(400, 400, 1, 1), new MeshStandardMaterial({ map: grassTex, roughness: 1 }));
+  grass.rotation.x = -Math.PI / 2;
+  grass.position.y = -0.01;
+  grass.receiveShadow = true;
+  group.add(grass);
+
+  // ── Trees ring
+  const treeMat = new MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
+  const variants = [treeGeometry(11), treeGeometry(23, 1.15), treeGeometry(37, 0.9)];
+  const rng = new Rng(4242);
+  const tmpM = new Matrix4();
+  const q = new Quaternion();
+  const treeCount = o.quality === "low" ? 18 : 34;
+  const perVariant: Matrix4[][] = [[], [], []];
+  for (let i = 0; i < treeCount; i++) {
+    const a = (i / treeCount) * Math.PI * 2 + rng.range(-0.08, 0.08);
+    const rr = R + rng.range(5.5, 14);
+    q.setFromEuler(new Euler(0, rng.range(0, Math.PI * 2), 0));
+    const s = rng.range(0.85, 1.35);
+    tmpM.compose(new Vector3(Math.cos(a) * rr, 0, Math.sin(a) * rr), q, new Vector3(s, s, s));
+    perVariant[i % 3].push(tmpM.clone());
+  }
+  perVariant.forEach((list, vi) => {
+    const im = new InstancedMesh(variants[vi], treeMat, list.length);
+    list.forEach((m, i) => im.setMatrixAt(i, m));
+    im.castShadow = o.shadows;
+    im.receiveShadow = true;
+    group.add(im);
+  });
+
+  // distant hills
+  const hills = new Mesh(
+    (() => {
+      const g = new RingGeometry(R + 40, R + 160, 96, 6);
+      const pos = g.getAttribute("position");
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), y = pos.getY(i);
+        const d = Math.hypot(x, y);
+        const h = (NOISE.fbm(x * 0.012, y * 0.012, 3, 4) * 0.5 + 0.5) * clamp((d - R - 40) / 60) * 11;
+        pos.setZ(i, h);
+      }
+      g.computeVertexNormals();
+      return g;
+    })(),
+    new MeshStandardMaterial({ color: "#5d6b3c", roughness: 1 }),
+  );
+  hills.rotation.x = -Math.PI / 2;
+  group.add(hills);
 }
 
 function woodMaps(tint: [number, number, number] = [150, 108, 70]) {
@@ -549,6 +562,7 @@ function woodMaps(tint: [number, number, number] = [150, 108, 70]) {
 
 export function disposeObject(o: Object3D) {
   o.traverse((c: any) => {
+    if (c.isInstancedMesh) c.dispose();
     if (c.geometry) c.geometry.dispose?.();
     if (c.material) (Array.isArray(c.material) ? c.material : [c.material]).forEach((m: any) => m.dispose?.());
   });
