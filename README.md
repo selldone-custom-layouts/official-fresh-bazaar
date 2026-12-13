@@ -31,7 +31,7 @@
   <br><em>Left — an earlier milestone rendered in the browser. Right — an AI-generated image of the same view, our visual goal.</em>
 </p>
 
-[Fresh Bazaar](https://bazaar.bigmart.me) is the live Selldone shop behind this experiment. The features below describe the source in this repository. The shop may be running a different Layout version.
+[Fresh Bazaar](https://bazaar.bigmart.me/) is the live Selldone shop behind this experiment. On 13 December 2026 the shop switched to [Layout 1.1.0](https://github.com/selldone-custom-layouts/official-fresh-bazaar/commit/f22418b103af51fe5099c1a1fe001c01caa4e188). Try walking to **Orchard Fruits**, picking a **Red Apple** and switching between the 3D scan and the shop's photos.
 
 ## Walk through the market
 

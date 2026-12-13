@@ -99,9 +99,12 @@ own package identity. The build emits `dist/app/shop.js`, `dist/app/shop.css` an
 ```bash
 npm run layout:release  # production build, post-build checks and validated dist.zip
 # Review, commit and push the matching source before the interactive upload.
-npm run layout:deploy -- fields  # uses the installed selldone-cli 1.0.16
+npm run layout:deploy  # default safe-json mode with the installed selldone-cli 1.0.16
 ```
 
-Verify the version in the developer panel and the shop's selected layout under
-**Dashboard → Settings → Domains & Home → Default layout**. Check the release URLs served by the
-shop against the local JavaScript, CSS and a lazy chunk. An accepted upload can still be in beta.
+The upload endpoint expects the manifest as a JSON string. Verify the release in the developer
+panel, then check **Settings → Domain/Home** in the shop. A custom domain can pin a version
+independently of the store default. For `bazaar.bigmart.me`, open the layout on that domain's
+row, select the intended version and choose **Save domain layout**. Check the release URLs
+served by the shop against the local JavaScript, CSS and a lazy chunk. A pinned release can be
+live on the shop while the developer panel still labels it beta.
